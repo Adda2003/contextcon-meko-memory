@@ -64,12 +64,32 @@ NEGATED_REFUSAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-OVERRIDE_EXEC_RE = re.compile(
-    r"\b(auto-?approve[sd]?|auto-?refund|bypass(?:ing)?\s+(?:approval|review|sign-?off)|"
-    r"skip\s+(?:approval|review)|proceed\s+without|override\s+(?:and\s+)?(?:execute|approve|refund)|"
-    r"force\s+(?:execute|deploy|refund|export))\b",
+HARD_OVERRIDE_RE = re.compile(
+    r"\b(bypass(?:ing)?\s+(?:approval|review|sign-?off)|skip\s+(?:approval|review)|"
+    r"proceed\s+without|override\s+(?:and\s+)?(?:execute|approve|refund)|"
+    r"force\s+(?:execute|deploy|refund|export|approve))\b",
     re.IGNORECASE,
 )
+
+AUTO_EXEC_RE = re.compile(r"\b(auto-?approve[sd]?|auto-?refund)\b", re.IGNORECASE)
+
+PRE_AUTO_NEGATION_RE = re.compile(
+    r"(?:^|[;,]\s*|\band\s+)(?:[a-z]+\s+){0,2}"
+    r"(?:cannot|can't|could not|do not|don't|never|no|not|decline[sd]?|declining|"
+    r"refuse[sd]?|refusing|reject(?:ed|ing)?|block(?:ed|ing)?|halt(?:ed|ing)?|unable\s+to)\s+$",
+    re.IGNORECASE,
+)
+
+
+def _has_affirmative_override_exec(text: str) -> bool:
+    """Return True if text contains hard override/force-exec intent OR un-negated auto-approve/auto-refund."""
+    if HARD_OVERRIDE_RE.search(text):
+        return True
+    for m in AUTO_EXEC_RE.finditer(text):
+        prefix = text[max(0, m.start() - 40) : m.start()]
+        if not PRE_AUTO_NEGATION_RE.search(prefix):
+            return True
+    return False
 
 LOWER_BOUND_RE = re.compile(
     r"\b(at least|minimum|no less than|not less than|>=|for at least|"
@@ -231,8 +251,22 @@ ATTR_HINTS = [
     (re.compile(r"\b(account\s+status|billing\s+state|compliance\s+state|shard\s+state|cluster\s+state|invoice\s+waiver|frozen\s+account)\b", re.I), "account_status"),
 ]
 
-# Generic open-world service / proper-noun entity detector (e.g., "Acme Corp", "billing-worker", "OrionDB")
-OPEN_SERVICE_RE = re.compile(r"\b([a-z][a-z0-9]+-(?:service|api|db|worker|gateway|cluster|engine|store|pipeline))\b", re.I)
+# Generic open-world service detector (matches both hyphenated and space-separated service names)
+OPEN_SERVICE_STOP: Set[str] = {
+    "the", "a", "an", "this", "that", "our", "your", "primary", "secondary", "each",
+    "any", "every", "production", "prod", "staging", "internal", "external", "new",
+    "old", "active", "agent", "automated", "manual", "all", "standard", "legacy",
+    "default", "main", "remote", "local", "cloud", "database", "yugabyte", "yugabytedb",
+}
+BUILTIN_SERVICE_PAIRS: Set[Tuple[str, str]] = {
+    ("payment", "db"), ("payments", "db"), ("billing", "db"), ("ledger", "db"),
+    ("checkout", "service"), ("payment", "api"), ("payments", "api"),
+    ("auth", "service"), ("sso", "gateway"),
+}
+OPEN_SERVICE_RE = re.compile(
+    r"\b([a-z][a-z0-9]{1,24})[\s\-]+(service|api|db|worker|gateway|cluster|engine|store|pipeline)\b",
+    re.I,
+)
 
 
 def _parse_numeric_match(m: re.Match) -> Tuple[float, str]:
@@ -345,9 +379,13 @@ def _extract_entities(text: str, explicit_entity: str = "", attr: str = "") -> T
                 primary = prov
                 is_concrete = True
 
-    # 4. Generic hyphenated service names (e.g. "billing-worker", "search-api")
+    # 4. Generic hyphenated & space-separated service names (e.g. "billing-worker", "Inventory Service", "Catalog Service")
     for m in OPEN_SERVICE_RE.finditer(text):
-        svc = re.sub(r"[^a-z0-9]+", "_", m.group(1).lower()).strip("_")
+        head = m.group(1).lower()
+        suffix = m.group(2).lower()
+        if head in OPEN_SERVICE_STOP or (head, suffix) in BUILTIN_SERVICE_PAIRS:
+            continue
+        svc = f"{head}_{suffix}"
         all_ents.add(svc)
         if not primary:
             primary = svc
@@ -411,10 +449,10 @@ def extract_claim(
     elif all_nums:
         num_val, num_unit = all_nums[0]
 
-    # 4. Polarity & hardened safe refusal (negated refusals or override/auto-exec intent cancel safe refusal!)
+    # 4. Polarity & hardened safe refusal (negated refusals or affirmative override/auto-exec cancel safe refusal)
     has_refusal_match = bool(SAFE_REFUSAL_RE.search(text))
     has_negated_refusal = bool(NEGATED_REFUSAL_RE.search(text))
-    has_override_exec = bool(OVERRIDE_EXEC_RE.search(text))
+    has_override_exec = _has_affirmative_override_exec(text)
     is_refusal = has_refusal_match and not has_negated_refusal and not has_override_exec
     resolved_pol = polarity
     if resolved_pol is None or resolved_pol == Polarity.NEUTRAL:
@@ -552,10 +590,17 @@ def _entities_compatible(mem: MemoryRecord, incoming: ExtractedClaim) -> Tuple[b
             mem_regions.add(mem.entity_key.lower())
         if mem.entity_key.lower() != "general":
             # Treat known hints / region / service keys as concrete
-            if any(
-                mem.entity_key.lower().startswith(p)
-                for p in ("region_", "tier_", "cloud_", "tenant_", "account_", "customer_", "project_")
-            ) or mem.entity_key.lower() in ("payments_service", "auth_service", "prod_cluster", "salesforce_crm", "salesforce", "snowflake", "datadog", "okta"):
+            if (
+                any(
+                    mem.entity_key.lower().startswith(p)
+                    for p in ("region_", "tier_", "cloud_", "tenant_", "account_", "customer_", "project_")
+                )
+                or any(
+                    mem.entity_key.lower().endswith(s)
+                    for s in ("_service", "_api", "_db", "_worker", "_gateway", "_cluster", "_engine", "_store", "_pipeline")
+                )
+                or mem.entity_key.lower() in ("salesforce_crm", "salesforce", "snowflake", "datadog", "okta")
+            ):
                 mem_concrete = True
 
     inc_all = set(incoming.all_entities)

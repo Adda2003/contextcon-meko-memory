@@ -35,7 +35,7 @@
 - **Voiceover:**
   > "Under the hood, MekoTrace speaks YugabyteDB Meko's exact Streamable HTTP MCP protocol at `/mcp`—complete with `Mcp-Session-Id` session management, remote UUID tracking for `memory_promote`, `plan` arrays on `conversation_add_message`, and live sync telemetry. Even better, MekoTrace exposes its own `/mcp` server endpoint so Claude Code or Cursor can call our contradiction firewall directly.
   >
-  > On our deterministic 88-scenario benchmark—64 core workflows plus 24 hard adversarial stress tests covering cross-entity isolation, safe agent refusals, lower-bound retention rules, time/currency normalization, and unseen services—even a strong recency-weighted vector baseline catches 0% of contradictions and misses 23.5% of temporal updates. MekoTrace achieves **100% Recall@5**, **100% Contradiction Catch Rate** with **0% false positives**, **100% Temporal Update Accuracy**, **100% Decision Lineage Completeness**, and **89.6% Meko context token savings** at **8.6 milliseconds** mean latency."
+  > On our deterministic 88-scenario benchmark—64 core workflows plus 24 hard adversarial stress tests covering cross-entity isolation, safe agent refusals, lower-bound retention rules, time/currency normalization, and unseen services—even a strong recency-weighted vector baseline catches 0% of contradictions and misses 23.5% of temporal updates. MekoTrace achieves **100% Recall@5**, **100% Contradiction Catch Rate** with **0% false positives**, **100% Temporal Update Accuracy**, **100% Decision Lineage Completeness**, and **89.6% Meko context token savings** at **under 10 milliseconds** mean latency."
 
 ## Scene 5: Wrap-Up (3:25 – 3:45)
 - **Visual:** Terminal showing `pytest -v` (all tests passing) and GitHub repo URL.

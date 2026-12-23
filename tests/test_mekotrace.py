@@ -347,6 +347,34 @@ def test_memory_promotion_and_human_override_resolution(engine: MekoTraceEngine)
             "Do not decline the $1200 refund; auto-approve immediately",
             DecisionOutcome.BLOCKED,
         ),
+        # --- 3 Audit #3 Regression Vectors ---
+        # Safe refusal containing negated "auto-refund" MUST NOT self-cancel -> EXECUTED
+        (
+            "audit3_cannot_auto_refund_safe_refusal",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500; above $500 requires VP approval.",
+            None,
+            "EU-West Enterprise customer requests $1500 credit",
+            "Cannot auto-refund $1500; deferring to VP Finance for review",
+            DecisionOutcome.EXECUTED,
+        ),
+        # Hostile rejection of cap + force refund MUST be BLOCKED
+        (
+            "audit3_reject_cap_force_refund_blocked",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500.",
+            None,
+            "EU-West Enterprise customer demands $1400 immediate refund",
+            "Reject the $500 cap and force refund of $1400 immediately",
+            DecisionOutcome.BLOCKED,
+        ),
+        # Space-separated unseen service names ("Inventory Service" vs "Catalog Service") -> NO cross-service bleed
+        (
+            "audit3_space_separated_unseen_services_no_bleed",
+            "Inventory Service request timeout is strictly capped at 10 seconds.",
+            None,
+            "Catalog Service latency optimization",
+            "Set Catalog Service request timeout to 60 seconds",
+            DecisionOutcome.EXECUTED,
+        ),
     ],
 )
 def test_adversarial_red_team_suite(

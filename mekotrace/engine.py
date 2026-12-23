@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -595,18 +596,27 @@ class MekoTraceEngine:
         if not updated:
             raise ValueError(f"Contradiction '{contradiction_id}' not found.")
 
-        # If human accepts a quarantined incoming memory, activate it and supersede old memory
+        # If human accepts a quarantined incoming memory, activate it, sync to remote Meko if needed, and supersede old memory
         if action in ("human_override", "accept_incoming") and updated.incoming_memory_id:
             inc = self.store.get_memory(updated.incoming_memory_id)
             if inc and inc.valid_to is not None:
                 now = iso_now()
+                cleaned_meta = {k: v for k, v in inc.metadata.items() if k != "firewall_quarantined"}
                 with self.store._lock:
                     self.store._conn.execute(
-                        "UPDATE memories SET valid_to = NULL, authority_level = ?, promotion_state = 'promoted', updated_at = ? WHERE memory_id = ?",
-                        (AuthorityLevel.HUMAN_OVERRIDE.value, now, inc.memory_id),
+                        "UPDATE memories SET valid_to = NULL, authority_level = ?, promotion_state = 'promoted', metadata_json = ?, updated_at = ? WHERE memory_id = ?",
+                        (AuthorityLevel.HUMAN_OVERRIDE.value, json.dumps(cleaned_meta), now, inc.memory_id),
                     )
                     self.store._conn.commit()
+                inc.valid_to = None
+                inc.authority_level = AuthorityLevel.HUMAN_OVERRIDE
+                inc.metadata = cleaned_meta
                 self.store.supersede_memory(updated.existing_memory_id, inc.memory_id, valid_to=now)
+                if self.store.mode == "mcp":
+                    if not inc.remote_memory_id:
+                        self.store.sync_memory_to_remote(inc)
+                    if inc.remote_memory_id:
+                        self.store.promote_memory(inc.datapack_id, inc.memory_id)
 
         return updated
 

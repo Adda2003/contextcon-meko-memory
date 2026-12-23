@@ -191,7 +191,15 @@ class MekoMCPProtocolClient:
             structured = result.get("structuredContent", {})
             if isinstance(structured, dict) and "result" in structured:
                 raw = structured["result"]
-                parsed = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(raw, str):
+                    try:
+                        parsed = json.loads(raw)
+                    except json.JSONDecodeError:
+                        if raw.strip().startswith("Error:"):
+                            raise MekoMCPError(f"Meko MCP tool error ({name}): {raw}")
+                        parsed = {"raw_text": raw}
+                else:
+                    parsed = raw
             else:
                 content = result.get("content", [])
                 if content and isinstance(content, list):
@@ -775,39 +783,53 @@ class LocalMekoStore:
         )
 
     # ---------- Memories ----------
+    def sync_memory_to_remote(self, mem: MemoryRecord) -> Optional[str]:
+        """Mirror an active (non-quarantined) memory to live Meko MCP and store its remote UUID."""
+        dp = self.get_datapack(mem.datapack_id)
+        if self.mode != "mcp" or not self.mcp_client or not dp or not dp.remote_datapack_id:
+            return mem.remote_memory_id
+        try:
+            reply = self.mcp_client.memory_add(
+                datapack_id=dp.remote_datapack_id,
+                text=mem.content,
+                agent_id=mem.agent_id,
+                conversation_id=mem.conversation_id or None,
+                metadata={
+                    **mem.metadata,
+                    "mekotrace_id": mem.memory_id,
+                    "memory_type": mem.memory_type.value,
+                    "authority_level": mem.authority_level.value,
+                    "entity_key": mem.entity_key,
+                    "attribute": mem.attribute,
+                    "valid_from": mem.valid_from,
+                },
+            )
+            self._record_remote_ok()
+            if isinstance(reply, dict):
+                results = reply.get("results", [])
+                if isinstance(results, list) and results and isinstance(results[0], dict):
+                    mem.remote_memory_id = results[0].get("id")
+                elif reply.get("id"):
+                    mem.remote_memory_id = reply.get("id")
+            if mem.remote_memory_id:
+                with self._lock:
+                    self._conn.execute(
+                        "UPDATE memories SET remote_memory_id = ?, updated_at = ? WHERE memory_id = ?",
+                        (mem.remote_memory_id, iso_now(), mem.memory_id),
+                    )
+                    self._conn.commit()
+        except Exception as exc:
+            self._record_remote_err("memory_add", exc)
+        return mem.remote_memory_id
+
     def insert_memory(self, mem: MemoryRecord) -> MemoryRecord:
         t0 = time.perf_counter()
         if not mem.content_hash:
             mem.content_hash = content_sha256(mem.content)
 
-        # Mirror to live Meko MCP server and capture authoritative remote Meko UUID
-        dp = self.get_datapack(mem.datapack_id)
-        if self.mode == "mcp" and self.mcp_client and dp and dp.remote_datapack_id:
-            try:
-                reply = self.mcp_client.memory_add(
-                    datapack_id=dp.remote_datapack_id,
-                    text=mem.content,
-                    agent_id=mem.agent_id,
-                    conversation_id=mem.conversation_id or None,
-                    metadata={
-                        **mem.metadata,
-                        "mekotrace_id": mem.memory_id,
-                        "memory_type": mem.memory_type.value,
-                        "authority_level": mem.authority_level.value,
-                        "entity_key": mem.entity_key,
-                        "attribute": mem.attribute,
-                        "valid_from": mem.valid_from,
-                    },
-                )
-                self._record_remote_ok()
-                if isinstance(reply, dict):
-                    results = reply.get("results", [])
-                    if isinstance(results, list) and results and isinstance(results[0], dict):
-                        mem.remote_memory_id = results[0].get("id")
-                    elif reply.get("id"):
-                        mem.remote_memory_id = reply.get("id")
-            except Exception as exc:
-                self._record_remote_err("memory_add", exc)
+        # Mirror ONLY accepted, non-quarantined memories to live Meko MCP server
+        if mem.valid_to is None and not mem.metadata.get("firewall_quarantined"):
+            self.sync_memory_to_remote(mem)
 
         with self._lock:
             self._conn.execute(

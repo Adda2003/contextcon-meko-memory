@@ -333,3 +333,94 @@ def test_commit_memory_auto_promote_triggers_remote_memory_promote(monkeypatch: 
     assert promo_calls[0][1]["datapack_id"] == "remote-dp-promo"
     assert promo_calls[0][1]["memory_ids"] == ["rem-policy-uuid-0001"]
     store.close()
+
+
+def test_quarantined_memory_does_not_leak_to_mcp_until_human_override(monkeypatch: pytest.MonkeyPatch):
+    from mekotrace.engine import MekoTraceEngine
+    from mekotrace.models import AuthorityLevel, MemoryType, ResolutionPolicy
+
+    calls = []
+    mem_counter = {"n": 0}
+
+    def mock_call_tool(self, name, arguments):
+        calls.append((name, arguments))
+        if name == "datapack_list":
+            return [{"datapack_id": "remote-dp-q", "datapack_name": "quarantine-pack"}]
+        if name == "memory_add":
+            mem_counter["n"] += 1
+            return {"results": [{"id": f"rem-uuid-{mem_counter['n']}", "event": "ADD"}]}
+        if name == "memory_promote":
+            return {"inserted_ids": arguments["memory_ids"], "updated_ids": [], "not_found_ids": []}
+        return {}
+
+    monkeypatch.setattr(MekoMCPProtocolClient, "call_tool", mock_call_tool)
+    mcp_client = MekoMCPProtocolClient(mcp_url="https://mcp.mekodata.ai/mcp", api_key="live-token")
+    store = LocalMekoStore(db_path=":memory:", mode="mcp", mcp_client=mcp_client)
+    eng = MekoTraceEngine(store=store, default_datapack_name="quarantine-pack")
+
+    # 1. Commit valid active memory -> synced once to remote Meko
+    r1 = eng.commit_memory(
+        content="Payments-DB failover region is us-west-2.",
+        memory_type=MemoryType.PROCEDURAL,
+        authority_level=AuthorityLevel.VERIFIED_PROMOTED,
+        agent_id="sre-a",
+        valid_from="2026-03-01T00:00:00+00:00",
+    )
+    assert r1.accepted is True
+    assert len([c for c in calls if c[0] == "memory_add"]) == 1
+
+    # 2. Commit conflicting memory blocked/quarantined -> MUST NOT call remote memory_add!
+    r2 = eng.commit_memory(
+        content="Payments-DB failover region is eu-central-1.",
+        memory_type=MemoryType.PROCEDURAL,
+        authority_level=AuthorityLevel.VERIFIED_PROMOTED,
+        agent_id="sre-b",
+        valid_from="2026-04-01T00:00:00+00:00",
+        resolution_policy=ResolutionPolicy.BLOCK_FOR_HUMAN,
+    )
+    assert r2.accepted is False
+    assert r2.memory.remote_memory_id is None
+    assert len([c for c in calls if c[0] == "memory_add"]) == 1  # No leak to Meko Cloud!
+
+    # 3. Human override accepts quarantined memory -> NOW syncs via memory_add AND promotes via memory_promote!
+    eng.resolve_contradiction(
+        contradiction_id=r2.contradictions[0].contradiction_id,
+        resolved_by="sre-director",
+        resolution_note="Approved eu-central-1 cutover.",
+        action="human_override",
+    )
+    add_calls = [c for c in calls if c[0] == "memory_add"]
+    promo_calls = [c for c in calls if c[0] == "memory_promote"]
+    assert len(add_calls) == 2
+    assert "eu-central-1" in add_calls[1][1]["text"]
+    assert len(promo_calls) == 1
+    assert promo_calls[0][1]["memory_ids"] == ["rem-uuid-2"]
+    store.close()
+
+
+def test_structured_content_plain_text_error_raises_meko_mcp_error(monkeypatch: pytest.MonkeyPatch):
+    def mock_post(self, url, headers=None, json=None):
+        req = httpx.Request("POST", url)
+        m = json.get("method")
+        if m == "initialize":
+            return httpx.Response(200, request=req, json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": MCP_PROTOCOL_VERSION}})
+        if m == "notifications/initialized":
+            return httpx.Response(202, request=req, text="")
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "jsonrpc": "2.0",
+                "id": json["id"],
+                "result": {
+                    "isError": False,
+                    "content": [{"type": "text", "text": "Error: metadata must be a valid JSON string."}],
+                    "structuredContent": {"result": "Error: metadata must be a valid JSON string."},
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    client = MekoMCPProtocolClient(mcp_url="http://127.0.0.1:7777/mcp")
+    with pytest.raises(MekoMCPError, match="metadata must be a valid JSON string"):
+        client.memory_add(datapack_id="dp-1", text="test")
