@@ -41,7 +41,7 @@ flowchart TD
 ### Two-Stage Hybrid Contradiction Firewall
 
 1. **Stage 1: Deterministic Pre-Filter (`mekotrace/contradiction.py`)**
-   - Runs offline with zero API keys in ~10-16 ms per decision.
+   - Runs offline with zero API keys in milliseconds per decision.
    - Catches explicit numeric thresholds (upper and lower bounds with unit normalization and currency isolation), polarity reversals, mutually exclusive state/region/version values, and temporal stale references while honoring safe agent refusals and cross-entity boundaries.
    - Short-circuits immediately when an explicit `HIGH` or `CRITICAL` policy violation is detected, avoiding unnecessary LLM calls.
 2. **Stage 2: Optional Semantic LLM Verifier and Arbitrator (`mekotrace/semantic_llm.py`)**
@@ -80,7 +80,7 @@ MekoTrace validates `MEKO_MODE` at startup and raises a `ValueError` on any unsu
 
 For direct YugabyteDB cluster deployments, [`schema/yugabytedb_schema.sql`](schema/yugabytedb_schema.sql) contains the YSQL/PostgreSQL-compatible DDL for MekoTrace's relational temporal tables.
 
-All 54 automated tests (`pytest`) run deterministically offline with no external API keys. The full upstream `yugabyte/meko` MCP wire contract is tested in [`tests/test_mcp_protocol.py`](tests/test_mcp_protocol.py), and the Stage 2 Semantic LLM layer (OpenAI/OpenRouter/Anthropic wire formats, implicit contradictions, temporal supersession, authority guards, non-contradicting updates, confidence gating, malformed JSON fallback, retries, and error fallback) is tested in [`tests/test_semantic_llm.py`](tests/test_semantic_llm.py).
+All 57 automated tests (`pytest`) run deterministically offline with no external API keys. The full upstream `yugabyte/meko` MCP wire contract is tested in [`tests/test_mcp_protocol.py`](tests/test_mcp_protocol.py), and the Stage 2 Semantic LLM layer (OpenAI/OpenRouter/Anthropic wire formats, implicit contradictions, temporal supersession, authority guards, non-contradicting updates, confidence gating, malformed JSON fallback, retries, and error fallback) is tested in [`tests/test_semantic_llm.py`](tests/test_semantic_llm.py).
 
 ---
 
@@ -108,8 +108,8 @@ The suite has three splits:
 | **Core 64 Split Accuracy** | - | - | - | **100.00%** *(64/64)* |
 | **Hard Adversarial 24 Split Accuracy** | - | - | - | **100.00%** *(24/24)* |
 | **Unseen Implicit 32 Split Accuracy** | - | - | - | **31.25%** *(10/32; 0/22 implicit conflicts)* |
-| **Mean Decision Latency** | 0.002 ms | 4.748 ms | 4.267 ms | **10.365 ms** |
-| **P95 Decision Latency** | 0.005 ms | 6.026 ms | 6.414 ms | **15.429 ms** |
+| **Mean Decision Latency** | 0.002 ms | 11.201 ms | 10.582 ms | **26.190 ms** |
+| **P95 Decision Latency** | 0.005 ms | 24.049 ms | 22.873 ms | **49.631 ms** |
 
 ### Why Stage 1 Misses 22/82 Conflicts and How Stage 2 Closes the Gap
 
@@ -172,7 +172,7 @@ python -m venv .venv
 # 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Run all 54 unit, semantic LLM, MCP wire-contract, adversarial, and API tests
+# 3. Run all 57 unit, semantic LLM, MCP wire-contract, adversarial, and API tests
 pytest -v
 
 # 4. Run the offline 120-scenario deterministic benchmark (add --with-llm with LLM_API_KEY for live Stage 2)

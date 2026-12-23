@@ -10,6 +10,7 @@ with structured JSON output, bounded retries, timeouts, and graceful zero-key fa
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -18,6 +19,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import httpx
 
@@ -94,11 +96,18 @@ class SemanticLLMConfig:
         if not api_key:
             return None
 
-        base_url = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").strip() or "https://api.openai.com/v1"
         provider = os.getenv("LLM_PROVIDER", "auto").strip().lower() or "auto"
+        default_base_url = (
+            "https://api.anthropic.com/v1" if provider in ("anthropic", "claude") else "https://api.openai.com/v1"
+        )
+        base_url = os.getenv("LLM_BASE_URL", "").strip() or default_base_url
         default_model = (
             "claude-3-5-haiku-latest"
-            if (provider in ("anthropic", "claude") or "anthropic.com" in base_url.lower())
+            if (
+                provider in ("anthropic", "claude")
+                or "anthropic.com" in base_url.lower()
+                or base_url.lower().rstrip("/").endswith("/messages")
+            )
             else "gpt-4o-mini"
         )
         model = os.getenv("LLM_MODEL", default_model).strip() or default_model
@@ -108,7 +117,8 @@ class SemanticLLMConfig:
             if not raw:
                 return default
             try:
-                return float(raw)
+                parsed = float(raw)
+                return parsed if math.isfinite(parsed) else default
             except ValueError:
                 return default
 
@@ -174,8 +184,37 @@ def select_semantic_candidates(
     return [mem for _, mem in scored[:max_candidates]]
 
 
+def _supports_temperature(model: str) -> bool:
+    """Return False for reasoning models that reject the temperature parameter."""
+    name = (model or "").strip().lower()
+    if "/" in name:
+        name = name.rsplit("/", 1)[-1]
+    return not name.startswith(("gpt-5", "o1", "o3", "o4-", "claude-sonnet-5", "claude-opus-5", "deepseek-r1"))
+
+
+def _normalize_endpoint_url(base_url: str, provider: str) -> str:
+    """Normalize provider base URL to the exact completion/messages endpoint without duplicating /v1."""
+    raw = (base_url or "").strip().rstrip("/")
+    path = (urlparse(raw).path or "").rstrip("/")
+
+    if provider == "anthropic":
+        if path.endswith("/v1/messages") or path.endswith("/messages"):
+            return raw
+        if path.endswith("/v1"):
+            return f"{raw}/messages"
+        if not path:
+            return f"{raw}/v1/messages"
+        return f"{raw}/messages"
+
+    if path.endswith("/chat/completions"):
+        return raw
+    if not path:
+        return f"{raw}/v1/chat/completions"
+    return f"{raw}/chat/completions"
+
+
 def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
-    """Parse a JSON object from raw LLM output, handling markdown fences and surrounding prose."""
+    """Parse a JSON object from raw LLM output, handling fences, prose, and stray braces."""
     if not raw_text or not isinstance(raw_text, str):
         return None
     cleaned = raw_text.strip()
@@ -186,25 +225,33 @@ def _extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
     except json.JSONDecodeError:
         pass
 
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
-    if fence_match:
+    first_dict: Optional[Dict[str, Any]] = None
+    for fence_match in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE):
         try:
             parsed = json.loads(fence_match.group(1))
             if isinstance(parsed, dict):
-                return parsed
+                if "verdicts" in parsed:
+                    return parsed
+                if first_dict is None:
+                    first_dict = parsed
         except json.JSONDecodeError:
             pass
 
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
+    decoder = json.JSONDecoder()
+    idx = cleaned.find("{")
+    while idx != -1:
         try:
-            parsed = json.loads(cleaned[start : end + 1])
-            if isinstance(parsed, dict):
-                return parsed
+            obj, end_idx = decoder.raw_decode(cleaned, idx)
+            if isinstance(obj, dict):
+                if "verdicts" in obj:
+                    return obj
+                if first_dict is None:
+                    first_dict = obj
+            idx = cleaned.find("{", max(idx + 1, end_idx))
         except json.JSONDecodeError:
-            pass
-    return None
+            idx = cleaned.find("{", idx + 1)
+
+    return first_dict
 
 
 def _map_conflict_type(raw_type: str, is_action_check: bool) -> ConflictType:
@@ -284,10 +331,10 @@ class SemanticLLMArbitrator:
 
     def _endpoint_and_request(self, user_prompt: str) -> Tuple[str, Dict[str, str], Dict[str, Any]]:
         provider = self.config.resolved_provider
-        base = self.config.base_url.rstrip("/")
+        url = _normalize_endpoint_url(self.config.base_url, provider)
+        include_temp = _supports_temperature(self.config.model)
 
         if provider == "anthropic":
-            url = base if base.endswith("/messages") else f"{base}/messages"
             headers = {
                 "x-api-key": self.config.api_key,
                 "anthropic-version": "2023-06-01",
@@ -296,28 +343,29 @@ class SemanticLLMArbitrator:
             payload: Dict[str, Any] = {
                 "model": self.config.model,
                 "max_tokens": 700,
-                "temperature": self.config.temperature,
                 "system": SYSTEM_PROMPT,
                 "messages": [{"role": "user", "content": user_prompt}],
             }
+            if include_temp:
+                payload["temperature"] = self.config.temperature
             return url, headers, payload
 
-        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
         }
-        if "openrouter.ai" in base.lower():
+        if "openrouter.ai" in url.lower():
             headers["X-Title"] = "MekoTrace Contradiction Firewall"
         payload = {
             "model": self.config.model,
-            "temperature": self.config.temperature,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if include_temp:
+            payload["temperature"] = self.config.temperature
         return url, headers, payload
 
     @staticmethod
@@ -463,6 +511,8 @@ class SemanticLLMArbitrator:
                 conf = float(item.get("confidence", 0.0))
             except (TypeError, ValueError):
                 conf = 0.0
+            if not math.isfinite(conf):
+                continue
             conf = min(1.0, max(0.0, conf))
             if conf < self.config.min_confidence:
                 continue

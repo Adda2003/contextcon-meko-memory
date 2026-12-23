@@ -151,7 +151,7 @@ def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
     # ---------- Native MekoTrace MCP Server Endpoint (JSON-RPC 2.0 Streamable HTTP) ----------
     @app.post("/mcp")
     async def mekotrace_mcp_endpoint(request: Request) -> JSONResponse:
-        """Expose MekoTrace firewall tools over Streamable HTTP MCP so Claude Code / Cursor / Codex can call them directly."""
+        """Expose MekoTrace firewall tools over Streamable HTTP MCP so Cursor, Codex, or custom MCP clients can call them directly."""
         try:
             body = await request.json()
         except Exception:

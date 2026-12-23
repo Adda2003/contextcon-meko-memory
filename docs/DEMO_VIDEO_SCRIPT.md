@@ -38,6 +38,6 @@
   > On our 120-scenario benchmark (64 core workflows, 24 hard adversarial cases, and 32 unseen implicit paraphrase cases), we report deterministic Stage 1 limits honestly instead of claiming fake 100% accuracy. Stage 1 handles 100% of explicit core and adversarial rules, but catches 73.17% of conflicts overall (0 of 22 implicit semantic or geographic cases) with 99.14% Recall@5 and 73.91% temporal update accuracy vs 65.22% for recency-weighted vector search. That exact gap is why Stage 2 escalates unflagged candidates to the semantic LLM arbitrator when `LLM_API_KEY` is configured."
 
 ## Scene 5: Live Meko Cloud Smoke Test, Tests, and Wrap-Up (3:20-3:45)
-- **Visual:** Switch to the terminal showing `pytest -v` (54/54 passing) and `python scripts/verify_live_meko.py` verifying live Meko Cloud write, recall, conflict resolution, and audit replay.
+- **Visual:** Switch to the terminal showing `pytest -v` (57/57 passing) and `python scripts/verify_live_meko.py` verifying live Meko Cloud write, recall, conflict resolution, and audit replay.
 - **Voiceover:**
-  > "All 54 unit, semantic LLM, MCP wire-contract, adversarial, and API tests pass locally in under three seconds with zero external setup, and `scripts/verify_live_meko.py` checks live Meko Cloud end-to-end in a single command. Thanks for watching."
+  > "All 57 unit, semantic LLM, MCP wire-contract, adversarial, and API tests pass locally in a few seconds with zero external setup, and `scripts/verify_live_meko.py` checks live Meko Cloud end-to-end in a single command. Thanks for watching."

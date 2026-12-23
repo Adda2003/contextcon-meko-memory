@@ -302,8 +302,8 @@
       "hard_24_accuracy_pct": 100.0,
       "unseen_32_accuracy_pct": 31.25,
       "unseen_32_conflict_recall_pct": 0.0,
-      "mean_latency_ms": 10.365,
-      "p95_latency_ms": 15.429,
+      "mean_latency_ms": 26.19,
+      "p95_latency_ms": 49.631,
       "meko_token_savings_pct": 89.58
     },
     "mekotrace": {
@@ -318,8 +318,8 @@
       "hard_24_accuracy_pct": 100.0,
       "unseen_32_accuracy_pct": 31.25,
       "unseen_32_conflict_recall_pct": 0.0,
-      "mean_latency_ms": 10.365,
-      "p95_latency_ms": 15.429,
+      "mean_latency_ms": 26.19,
+      "p95_latency_ms": 49.631,
       "meko_token_savings_pct": 89.58
     },
     "recency_weighted_vector": {
@@ -329,8 +329,8 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 65.22,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 4.267,
-      "p95_latency_ms": 6.414,
+      "mean_latency_ms": 10.582,
+      "p95_latency_ms": 22.873,
       "meko_token_savings_pct": 0.0
     },
     "naive_vector_memory": {
@@ -340,8 +340,8 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 0.0,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 4.748,
-      "p95_latency_ms": 6.026,
+      "mean_latency_ms": 11.201,
+      "p95_latency_ms": 24.049,
       "meko_token_savings_pct": 0.0
     },
     "stateless_baseline": {
@@ -351,7 +351,7 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 0.0,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 0.0015,
+      "mean_latency_ms": 0.002,
       "p95_latency_ms": 0.0053,
       "meko_token_savings_pct": 0.0
     }

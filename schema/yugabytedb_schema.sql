@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS datapacks (
     datapack_id TEXT PRIMARY KEY,
     datapack_name TEXT NOT NULL UNIQUE,
     description TEXT NOT NULL DEFAULT '',
+    backend_mode TEXT NOT NULL DEFAULT 'local',
+    remote_datapack_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS memories (
     superseded_by TEXT REFERENCES memories(memory_id),
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     content_hash TEXT NOT NULL,
+    remote_memory_id TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -47,6 +50,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     datapack_id TEXT NOT NULL REFERENCES datapacks(datapack_id) ON DELETE CASCADE,
     agent_id TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
+    remote_conversation_id TEXT,
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -101,7 +105,11 @@ CREATE TABLE IF NOT EXISTS contradictions (
         CHECK (conflict_type IN ('numeric_conflict', 'polarity_conflict', 'state_value_conflict', 'temporal_stale_action', 'semantic_conflict')),
     severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
     existing_memory_id TEXT NOT NULL REFERENCES memories(memory_id),
+    existing_content TEXT NOT NULL DEFAULT '',
+    existing_authority TEXT NOT NULL DEFAULT 'agent_learning',
     incoming_memory_id TEXT,
+    incoming_content TEXT NOT NULL DEFAULT '',
+    incoming_authority TEXT NOT NULL DEFAULT 'agent_learning',
     trace_id TEXT REFERENCES decision_traces(trace_id),
     entity_key TEXT NOT NULL DEFAULT '',
     attribute TEXT NOT NULL DEFAULT '',

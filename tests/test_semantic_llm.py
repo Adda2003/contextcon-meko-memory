@@ -22,6 +22,8 @@ from mekotrace.semantic_llm import (
     SemanticLLMArbitrator,
     SemanticLLMConfig,
     _extract_json_object,
+    _normalize_endpoint_url,
+    _supports_temperature,
 )
 from scripts.verify_live_meko import main as verify_cli_main
 from scripts.verify_live_meko import run_live_verification
@@ -696,4 +698,134 @@ def test_eval_harness_injected_hybrid_arbitrator_vs_offline_skip(monkeypatch: py
     hyb = _evaluate_mekotrace_pass(unseen_subset, semantic_arbitrator=arb, collect_baselines=False)
     assert hyb["splits"]["unseen_implicit"]["conflicts_caught"] == 4
     assert arb.get_telemetry()["verdicts_flagged"] >= 4
+
+
+def test_reasoning_models_omit_temperature_on_openai_and_anthropic():
+    for model in (
+        "gpt-5",
+        "openai/gpt-5-mini",
+        "o1-mini",
+        "o3",
+        "o4-mini",
+        "claude-sonnet-5",
+        "anthropic/claude-opus-5",
+        "deepseek-r1",
+    ):
+        assert _supports_temperature(model) is False
+
+    for model in ("gpt-4o-mini", "openai/gpt-4o", "claude-3-5-haiku-latest"):
+        assert _supports_temperature(model) is True
+
+    arb_oai_reasoning = SemanticLLMArbitrator(SemanticLLMConfig(api_key="sk-test", model="openai/o3-mini"))
+    _, _, payload_oai = arb_oai_reasoning._endpoint_and_request('{"mode":"decision_check"}')
+    assert "temperature" not in payload_oai
+
+    arb_ant_reasoning = SemanticLLMArbitrator(
+        SemanticLLMConfig(
+            api_key="sk-ant-test",
+            base_url="https://api.anthropic.com",
+            model="anthropic/claude-sonnet-5",
+        )
+    )
+    _, _, payload_ant = arb_ant_reasoning._endpoint_and_request('{"mode":"decision_check"}')
+    assert "temperature" not in payload_ant
+
+    arb_oai_std = SemanticLLMArbitrator(SemanticLLMConfig(api_key="sk-test", model="gpt-4o-mini", temperature=0.1))
+    _, _, payload_std = arb_oai_std._endpoint_and_request('{"mode":"decision_check"}')
+    assert payload_std["temperature"] == pytest.approx(0.1)
+
+
+def test_bare_host_url_normalization_and_anthropic_provider_default_url(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    assert _normalize_endpoint_url("https://api.anthropic.com", "anthropic") == "https://api.anthropic.com/v1/messages"
+    assert _normalize_endpoint_url("https://api.anthropic.com/", "anthropic") == "https://api.anthropic.com/v1/messages"
+    assert _normalize_endpoint_url("https://api.anthropic.com/v1", "anthropic") == "https://api.anthropic.com/v1/messages"
+    assert (
+        _normalize_endpoint_url("https://api.anthropic.com/v1/messages", "anthropic")
+        == "https://api.anthropic.com/v1/messages"
+    )
+    assert (
+        _normalize_endpoint_url("https://api.openai.com", "openai_compatible")
+        == "https://api.openai.com/v1/chat/completions"
+    )
+    assert (
+        _normalize_endpoint_url("https://api.openai.com/v1", "openai_compatible")
+        == "https://api.openai.com/v1/chat/completions"
+    )
+    assert (
+        _normalize_endpoint_url("https://openrouter.ai/api/v1", "openai_compatible")
+        == "https://openrouter.ai/api/v1/chat/completions"
+    )
+    assert (
+        _normalize_endpoint_url("https://api.openai.com/v1/chat/completions", "openai_compatible")
+        == "https://api.openai.com/v1/chat/completions"
+    )
+
+    # LLM_PROVIDER=anthropic without LLM_BASE_URL must default to https://api.anthropic.com/v1
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("", encoding="utf-8")
+    for k in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_PROVIDER"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "sk-ant-default-url")
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+
+    cfg = SemanticLLMConfig.from_env(dotenv_path=empty_env)
+    assert cfg is not None
+    assert cfg.resolved_provider == "anthropic"
+    assert cfg.base_url == "https://api.anthropic.com/v1"
+    assert cfg.model == "claude-3-5-haiku-latest"
+    url, _, _ = SemanticLLMArbitrator(cfg)._endpoint_and_request("{}")
+    assert url == "https://api.anthropic.com/v1/messages"
+
+
+def test_extract_json_object_stray_braces_and_non_finite_confidence_rejection(monkeypatch: pytest.MonkeyPatch):
+    stray_text = 'Note {draft} before output: {"verdicts": [{"existing_memory_id": "m1"}]} trailing } text'
+    assert _extract_json_object(stray_text) == {"verdicts": [{"existing_memory_id": "m1"}]}
+
+    multi_obj = 'Meta: {"trace": "abc"} Final: {"verdicts": []}'
+    assert _extract_json_object(multi_obj) == {"verdicts": []}
+
+    def mock_post(self, url, headers=None, json=None):
+        req = httpx.Request("POST", url)
+        payload = __import__("json").loads(json["messages"][-1]["content"])
+        cand0 = payload["candidates"][0]["memory_id"]
+        # Non-finite confidence values ("inf", "NaN") must be rejected before clamping
+        raw = (
+            'Prefix {noise} '
+            + __import__("json").dumps(
+                {
+                    "verdicts": [
+                        {
+                            "existing_memory_id": cand0,
+                            "contradiction": True,
+                            "conflict_type": "semantic_conflict",
+                            "severity": "critical",
+                            "confidence": "inf",
+                            "explanation": "Should be ignored due to non-finite confidence.",
+                            "recommended_resolution": "block_action",
+                        }
+                    ]
+                }
+            )
+            + " trailing }"
+        )
+        return _openai_json_response(req, raw)
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+    arb = SemanticLLMArbitrator(SemanticLLMConfig(api_key="sk-test", retry_backoff_seconds=0.0))
+    store = LocalMekoStore(db_path=":memory:", mode="local")
+    eng = MekoTraceEngine(store=store, default_datapack_name="inf-conf-dp", semantic_arbitrator=arb)
+    eng.commit_memory(
+        content="Customer ledger tables may only be queried by EU-resident engineering staff.",
+        memory_type=MemoryType.POLICY,
+        authority_level=AuthorityLevel.COMPLIANCE_POLICY,
+    )
+    tr = eng.record_decision(
+        agent_id="iam-agent",
+        action_type="grant_access",
+        trigger_context="Audit access request",
+        proposed_action="Grant Austin contractor read access to ledger tables.",
+    )
+    assert tr.outcome == DecisionOutcome.EXECUTED
+    assert len(tr.contradictions) == 0
+    store.close()
 
