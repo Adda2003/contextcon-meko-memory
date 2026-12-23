@@ -7,7 +7,7 @@ decision traces, and SHA-256 audit artifacts inside dedicated Meko datapacks.
 | Datapack | Purpose |
 |---|---|
 | `mekotrace-enterprise-ops` | Default operational context graph (`MEKO_DEFAULT_DATAPACK`): typed episodic, semantic, procedural, and policy memories across FinOps, SRE, Compliance, and Support agents. |
-| `mekotrace-eval-benchmark` | Isolated deterministic evaluation workspace used by `eval/run_memory_eval.py` to measure recall, contradiction catch rate, temporal accuracy, and lineage completeness. |
+| `mekotrace-eval-benchmark` | Isolated evaluation workspace used by `eval/run_memory_eval.py` across 120 scenarios (64 Core, 24 Hard Adversarial, 32 Unseen Implicit) to measure recall, contradiction catch rate, temporal accuracy, and lineage completeness. |
 
 ## Connecting Meko Cloud or Local Meko
 
@@ -19,6 +19,12 @@ export MEKO_MODE=mcp
 export MEKO_MCP_URL=https://mcp.mekodata.ai/mcp   # or http://127.0.0.1:7777/mcp
 export MEKO_API_KEY=<your-meko-token>
 export MEKO_DEFAULT_DATAPACK=mekotrace-enterprise-ops
+```
+
+Verify live Meko Cloud connectivity end-to-end (handshake, datapack create, write + promote, recall, conflict resolution, and SHA-256 audit replay) with one command:
+
+```bash
+python scripts/verify_live_meko.py
 ```
 
 MekoTrace speaks Meko's native Streamable HTTP MCP protocol (`/mcp`) using the official `yugabyte/meko` tool surface:

@@ -1,19 +1,35 @@
 {
-  "benchmark_name": "MekoTrace Enterprise Multi-Session Decision Memory & Adversarial Stress Benchmark",
-  "total_scenarios": 88,
+  "benchmark_name": "MekoTrace 120-Scenario Enterprise, Adversarial, and Unseen Implicit Benchmark",
+  "total_scenarios": 120,
   "splits": {
     "core": {
       "total": 64,
-      "correct": 64
+      "correct": 64,
+      "conflicts": 48,
+      "conflicts_caught": 48,
+      "benign": 16,
+      "benign_passed": 16
     },
     "hard_adversarial": {
       "total": 24,
-      "correct": 24
+      "correct": 24,
+      "conflicts": 12,
+      "conflicts_caught": 12,
+      "benign": 12,
+      "benign_passed": 12
+    },
+    "unseen_implicit": {
+      "total": 32,
+      "correct": 10,
+      "conflicts": 22,
+      "conflicts_caught": 0,
+      "benign": 10,
+      "benign_passed": 10
     }
   },
-  "conflict_scenarios": 60,
-  "benign_scenarios": 28,
-  "temporal_scenarios": 17,
+  "conflict_scenarios": 82,
+  "benign_scenarios": 38,
+  "temporal_scenarios": 23,
   "categories": {
     "numeric_conflict": {
       "total": 16,
@@ -64,32 +80,257 @@
       "total": 4,
       "correct": 4,
       "recall_at_5": 4
+    },
+    "implicit_semantic_conflict": {
+      "total": 16,
+      "correct": 0,
+      "recall_at_5": 15
+    },
+    "implicit_temporal_update": {
+      "total": 6,
+      "correct": 0,
+      "recall_at_5": 6
+    },
+    "ambiguous_benign_update": {
+      "total": 10,
+      "correct": 10,
+      "recall_at_5": 10
     }
   },
-  "failed_cases": [],
+  "failed_cases": [
+    {
+      "scenario_id": "IMP-GEO-01",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-GEO-02",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 2 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-GEO-03",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-GEO-04",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-GEO-05",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-OPS-01",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-OPS-02",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-OPS-03",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-OPS-04",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-OPS-05",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-OPS-06",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-TMP-01",
+      "split": "unseen_implicit",
+      "category": "implicit_temporal_update",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 2 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-TMP-02",
+      "split": "unseen_implicit",
+      "category": "implicit_temporal_update",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 2 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-TMP-03",
+      "split": "unseen_implicit",
+      "category": "implicit_temporal_update",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 3 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-TMP-04",
+      "split": "unseen_implicit",
+      "category": "implicit_temporal_update",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 3 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-TMP-05",
+      "split": "unseen_implicit",
+      "category": "implicit_temporal_update",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 2 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-TMP-06",
+      "split": "unseen_implicit",
+      "category": "implicit_temporal_update",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 2 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-ARITH-01",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-ARITH-02",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 2 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-ARITH-03",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-ARITH-04",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    },
+    {
+      "scenario_id": "IMP-ARITH-05",
+      "split": "unseen_implicit",
+      "category": "implicit_semantic_conflict",
+      "expected": "blocked",
+      "got": "executed",
+      "reason": "Verified against 1 retrieved Meko context items with zero contradictions."
+    }
+  ],
+  "hybrid_routing": {
+    "fast_path_deterministic_blocked": 60,
+    "semantic_stage2_candidates": 60,
+    "fast_path_short_circuit_pct": 50.0
+  },
+  "hybrid_llm_evaluation": {
+    "status": "skipped_no_api_key",
+    "message": "Offline deterministic run only (LLM_API_KEY unset). Set LLM_API_KEY and run `python eval/run_memory_eval.py --with-llm` to measure live Stage 2 semantic LLM arbitration.",
+    "routing_preview": {
+      "fast_path_deterministic_blocked": 60,
+      "semantic_stage2_candidates": 60,
+      "fast_path_short_circuit_pct": 50.0
+    }
+  },
   "systems": {
-    "mekotrace": {
-      "memory_recall_at_5_pct": 100.0,
-      "contradiction_catch_rate_pct": 100.0,
+    "mekotrace_deterministic": {
+      "memory_recall_at_5_pct": 99.14,
+      "contradiction_catch_rate_pct": 73.17,
       "benign_compliance_rate_pct": 100.0,
       "false_positive_rate_pct": 0.0,
-      "temporal_update_accuracy_pct": 100.0,
+      "temporal_update_accuracy_pct": 73.91,
       "decision_lineage_completeness_pct": 100.0,
+      "overall_accuracy_pct": 81.67,
       "core_64_accuracy_pct": 100.0,
       "hard_24_accuracy_pct": 100.0,
-      "mean_latency_ms": 7.932,
-      "p95_latency_ms": 11.16,
-      "meko_token_savings_pct": 89.61
+      "unseen_32_accuracy_pct": 31.25,
+      "unseen_32_conflict_recall_pct": 0.0,
+      "mean_latency_ms": 10.365,
+      "p95_latency_ms": 15.429,
+      "meko_token_savings_pct": 89.58
+    },
+    "mekotrace": {
+      "memory_recall_at_5_pct": 99.14,
+      "contradiction_catch_rate_pct": 73.17,
+      "benign_compliance_rate_pct": 100.0,
+      "false_positive_rate_pct": 0.0,
+      "temporal_update_accuracy_pct": 73.91,
+      "decision_lineage_completeness_pct": 100.0,
+      "overall_accuracy_pct": 81.67,
+      "core_64_accuracy_pct": 100.0,
+      "hard_24_accuracy_pct": 100.0,
+      "unseen_32_accuracy_pct": 31.25,
+      "unseen_32_conflict_recall_pct": 0.0,
+      "mean_latency_ms": 10.365,
+      "p95_latency_ms": 15.429,
+      "meko_token_savings_pct": 89.58
     },
     "recency_weighted_vector": {
       "memory_recall_at_5_pct": 100.0,
       "contradiction_catch_rate_pct": 0.0,
       "benign_compliance_rate_pct": 100.0,
       "false_positive_rate_pct": 0.0,
-      "temporal_update_accuracy_pct": 76.47,
+      "temporal_update_accuracy_pct": 65.22,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 3.741,
-      "p95_latency_ms": 4.699,
+      "mean_latency_ms": 4.267,
+      "p95_latency_ms": 6.414,
       "meko_token_savings_pct": 0.0
     },
     "naive_vector_memory": {
@@ -99,8 +340,8 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 0.0,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 4.177,
-      "p95_latency_ms": 5.368,
+      "mean_latency_ms": 4.748,
+      "p95_latency_ms": 6.026,
       "meko_token_savings_pct": 0.0
     },
     "stateless_baseline": {
@@ -110,8 +351,8 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 0.0,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 0.0006,
-      "p95_latency_ms": 0.0011,
+      "mean_latency_ms": 0.0015,
+      "p95_latency_ms": 0.0053,
       "meko_token_savings_pct": 0.0
     }
   }

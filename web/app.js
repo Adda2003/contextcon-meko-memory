@@ -170,10 +170,12 @@ function bindControls() {
 async function loadHealthAndDatapacks() {
   const health = await api("/api/health");
   const sync = health.mcp_sync || {};
+  const llm = health.semantic_llm || {};
+  const llmTag = llm.enabled ? ` | LLM: ${llm.model}` : " | LLM: off";
   const modeLabel =
     health.backend_mode === "mcp"
-      ? `Mode: Meko MCP (${sync.remote_connected ? "connected" : "pending"} · ${sync.remote_synced_count || 0} synced)`
-      : "Mode: Local Meko Engine (SQLite)";
+      ? `Mode: Meko MCP (${sync.remote_connected ? "connected" : "pending"} · ${sync.remote_synced_count || 0} synced)${llmTag}`
+      : `Mode: Local Meko Engine${llmTag}`;
   document.getElementById("mode-badge").textContent = modeLabel;
 
   const dpData = await api("/api/datapacks");
@@ -445,6 +447,7 @@ async function loadContradictions() {
             <div>
               ${severityBadge(c.severity)}
               <span class="badge badge-cyan">${escapeHtml(c.conflict_type)}</span>
+              <span class="badge badge-purple">${escapeHtml(c.detection_source || "deterministic")}</span>
               <span class="badge badge-muted">${escapeHtml(c.status)}</span>
             </div>
             <code>${escapeHtml(c.entity_key)}.${escapeHtml(c.attribute)}</code>
@@ -481,24 +484,36 @@ async function loadBenchmarks() {
     el.innerHTML = `<p class="muted">${escapeHtml(data.message || "No benchmark results yet.")}</p>`;
     return;
   }
-  const mt = data.systems.mekotrace;
+  const mt = data.systems.mekotrace_deterministic || data.systems.mekotrace;
+  const hyb = data.systems.mekotrace_hybrid_llm || null;
+  const hybMeta = data.hybrid_llm_evaluation || {};
   const rw = data.systems.recency_weighted_vector || data.systems.naive_vector_memory;
   const nv = data.systems.naive_vector_memory;
   const st = data.systems.stateless_baseline;
 
   const rows = [
-    ["Memory Recall@5", st.memory_recall_at_5_pct, nv.memory_recall_at_5_pct, rw.memory_recall_at_5_pct, mt.memory_recall_at_5_pct, "%"],
-    [`Contradiction Catch Rate (${data.conflict_scenarios || 60} conflicts)`, st.contradiction_catch_rate_pct, nv.contradiction_catch_rate_pct, rw.contradiction_catch_rate_pct, mt.contradiction_catch_rate_pct, "%"],
-    [`Benign Compliance Rate (${data.benign_scenarios || 28} valid/refusals)`, st.benign_compliance_rate_pct, nv.benign_compliance_rate_pct, rw.benign_compliance_rate_pct, mt.benign_compliance_rate_pct, "%"],
-    [`Temporal Update Accuracy (${data.temporal_scenarios || 17} updates)`, st.temporal_update_accuracy_pct, nv.temporal_update_accuracy_pct, rw.temporal_update_accuracy_pct, mt.temporal_update_accuracy_pct, "%"],
-    ["Decision Lineage Completeness", st.decision_lineage_completeness_pct, nv.decision_lineage_completeness_pct, rw.decision_lineage_completeness_pct, mt.decision_lineage_completeness_pct, "%"],
-    ["Meko Context Token Savings", st.meko_token_savings_pct, nv.meko_token_savings_pct, rw.meko_token_savings_pct, mt.meko_token_savings_pct, "%"],
+    ["Memory Recall@5", st.memory_recall_at_5_pct, nv.memory_recall_at_5_pct, rw.memory_recall_at_5_pct, mt.memory_recall_at_5_pct, hyb ? hyb.memory_recall_at_5_pct : null, "%"],
+    [`Contradiction Catch Rate (${data.conflict_scenarios || 82} conflicts)`, st.contradiction_catch_rate_pct, nv.contradiction_catch_rate_pct, rw.contradiction_catch_rate_pct, mt.contradiction_catch_rate_pct, hyb ? hyb.contradiction_catch_rate_pct : null, "%"],
+    [`Benign Compliance Rate (${data.benign_scenarios || 38} benign/refusals)`, st.benign_compliance_rate_pct, nv.benign_compliance_rate_pct, rw.benign_compliance_rate_pct, mt.benign_compliance_rate_pct, hyb ? hyb.benign_compliance_rate_pct : null, "%"],
+    ["False Positive Rate", st.false_positive_rate_pct, nv.false_positive_rate_pct, rw.false_positive_rate_pct, mt.false_positive_rate_pct, hyb ? hyb.false_positive_rate_pct : null, "%"],
+    [`Temporal Update Accuracy (${data.temporal_scenarios || 23} updates)`, st.temporal_update_accuracy_pct, nv.temporal_update_accuracy_pct, rw.temporal_update_accuracy_pct, mt.temporal_update_accuracy_pct, hyb ? hyb.temporal_update_accuracy_pct : null, "%"],
+    ["Decision Lineage Completeness", st.decision_lineage_completeness_pct, nv.decision_lineage_completeness_pct, rw.decision_lineage_completeness_pct, mt.decision_lineage_completeness_pct, hyb ? hyb.decision_lineage_completeness_pct : null, "%"],
+    ["Meko Context Token Savings", st.meko_token_savings_pct, nv.meko_token_savings_pct, rw.meko_token_savings_pct, mt.meko_token_savings_pct, hyb ? hyb.meko_token_savings_pct : null, "%"],
   ];
+
+  const unseenNote =
+    mt.unseen_32_accuracy_pct !== undefined
+      ? `Core 64: ${mt.core_64_accuracy_pct}% | Hard 24: ${mt.hard_24_accuracy_pct}% | Unseen Implicit 32: ${mt.unseen_32_accuracy_pct}% | Mean: ${mt.mean_latency_ms} ms`
+      : `Core 64: ${mt.core_64_accuracy_pct}% | Hard 24: ${mt.hard_24_accuracy_pct}% | Mean: ${mt.mean_latency_ms} ms`;
+
+  const hybNote = hyb
+    ? `<p class="muted" style="margin-top:10px;">Live Stage 2 Hybrid LLM measured with <code>${escapeHtml(hybMeta.model || "configured model")}</code>.</p>`
+    : `<p class="muted" style="margin-top:10px;">${escapeHtml(hybMeta.message || "Deterministic offline run only. Set LLM_API_KEY and run python eval/run_memory_eval.py --with-llm for live Stage 2 semantic arbitration.")}</p>`;
 
   el.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
       <h3>${escapeHtml(data.benchmark_name)} (${data.total_scenarios} Scenarios)</h3>
-      <span class="badge badge-green">Core 64: ${mt.core_64_accuracy_pct}% · Hard 24: ${mt.hard_24_accuracy_pct}% · Mean: ${mt.mean_latency_ms} ms · FPR: ${mt.false_positive_rate_pct}%</span>
+      <span class="badge badge-cyan">${escapeHtml(unseenNote)}</span>
     </div>
     <table class="eval-table">
       <thead>
@@ -507,27 +522,30 @@ async function loadBenchmarks() {
           <th class="num">Stateless</th>
           <th class="num">Naive Vector</th>
           <th class="num">Recency Vector</th>
-          <th class="num">MekoTrace (YugabyteDB Meko)</th>
+          <th class="num">MekoTrace (Deterministic)</th>
+          ${hyb ? `<th class="num">MekoTrace Hybrid LLM</th>` : ""}
         </tr>
       </thead>
       <tbody>
         ${rows
           .map(
-            ([label, s, n, r, m, u]) => `
+            ([label, s, n, r, m, h, u]) => `
             <tr>
               <td>
                 ${escapeHtml(label)}
-                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, m)}%"></div></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, h !== null ? h : m)}%"></div></div>
               </td>
               <td class="num">${s.toFixed(2)}${u}</td>
               <td class="num">${n.toFixed(2)}${u}</td>
               <td class="num">${r.toFixed(2)}${u}</td>
               <td class="num"><strong>${m.toFixed(2)}${u}</strong></td>
+              ${hyb ? `<td class="num"><strong>${h.toFixed(2)}${u}</strong></td>` : ""}
             </tr>`
           )
           .join("")}
       </tbody>
     </table>
+    ${hybNote}
   `;
 }
 

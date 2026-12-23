@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS contradictions (
     contradiction_id TEXT PRIMARY KEY,
     datapack_id TEXT NOT NULL REFERENCES datapacks(datapack_id) ON DELETE CASCADE,
     conflict_type TEXT NOT NULL
-        CHECK (conflict_type IN ('numeric_conflict', 'polarity_conflict', 'state_value_conflict', 'temporal_stale_action')),
+        CHECK (conflict_type IN ('numeric_conflict', 'polarity_conflict', 'state_value_conflict', 'temporal_stale_action', 'semantic_conflict')),
     severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
     existing_memory_id TEXT NOT NULL REFERENCES memories(memory_id),
     incoming_memory_id TEXT,
@@ -106,6 +106,8 @@ CREATE TABLE IF NOT EXISTS contradictions (
     entity_key TEXT NOT NULL DEFAULT '',
     attribute TEXT NOT NULL DEFAULT '',
     explanation TEXT NOT NULL,
+    detection_source TEXT NOT NULL DEFAULT 'deterministic',
+    confidence DOUBLE PRECISION NOT NULL DEFAULT 1.0,
     status TEXT NOT NULL DEFAULT 'open'
         CHECK (status IN ('open', 'auto_resolved_existing', 'auto_resolved_incoming', 'human_overridden', 'dismissed')),
     resolution_strategy TEXT NOT NULL DEFAULT '',

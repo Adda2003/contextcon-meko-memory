@@ -10,7 +10,10 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from typing import List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
+
+if TYPE_CHECKING:
+    from mekotrace.semantic_llm import SemanticLLMArbitrator
 
 from mekotrace.embeddings import hybrid_score, normalize_token, tokenize
 from mekotrace.models import (
@@ -963,15 +966,105 @@ def detect_stale_reference_contradictions(
     return events
 
 
+def detect_hybrid_contradictions(
+    datapack_id: str,
+    incoming_text: str,
+    incoming_claim: ExtractedClaim,
+    incoming_authority: AuthorityLevel,
+    active_memories: List[MemoryRecord],
+    semantic_arbitrator: Optional["SemanticLLMArbitrator"] = None,
+    incoming_memory_id: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    is_action_check: bool = False,
+    trigger_context: str = "",
+    proposed_action: str = "",
+) -> Tuple[List[ContradictionEvent], Dict[str, str]]:
+    """Two-stage hybrid contradiction detector.
+
+    Stage 1: Sub-10ms deterministic pre-filter (numeric bounds, units, polarity, state values).
+    Stage 2: Optional semantic LLM verifier/arbitrator for implicit, paraphrased, temporal,
+             and multi-hop conflicts when Stage 1 finds no blocking conflict.
+    """
+    det_events = detect_memory_contradictions(
+        datapack_id=datapack_id,
+        incoming_text=incoming_text,
+        incoming_claim=incoming_claim,
+        incoming_authority=incoming_authority,
+        active_memories=active_memories,
+        incoming_memory_id=incoming_memory_id,
+        trace_id=trace_id,
+        is_action_check=is_action_check,
+    )
+    recommendations: Dict[str, str] = {}
+
+    if semantic_arbitrator is None or not active_memories:
+        return det_events, recommendations
+
+    # Honor clear deterministic safe refusals without unnecessary LLM calls
+    if is_action_check and incoming_claim.is_safe_refusal:
+        return det_events, recommendations
+
+    # Fast-path short-circuit: skip LLM when deterministic rules already flagged a high/critical
+    # action block or already caught a memory-commit conflict.
+    if is_action_check:
+        already_blocked = any(
+            ev.severity in (ConflictSeverity.HIGH, ConflictSeverity.CRITICAL) for ev in det_events
+        )
+        if already_blocked:
+            return det_events, recommendations
+    elif det_events:
+        return det_events, recommendations
+
+    from mekotrace.semantic_llm import select_semantic_candidates
+
+    excluded_ids = {ev.existing_memory_id for ev in det_events}
+    if incoming_memory_id:
+        excluded_ids.add(incoming_memory_id)
+
+    candidates = select_semantic_candidates(
+        incoming_text=incoming_text,
+        active_memories=active_memories,
+        exclude_memory_ids=excluded_ids,
+        max_candidates=semantic_arbitrator.config.max_candidates,
+        query_entity=incoming_claim.entity_key,
+        query_attribute=incoming_claim.attribute,
+    )
+    if not candidates:
+        return det_events, recommendations
+
+    sem_events, sem_recs = semantic_arbitrator.evaluate_contradictions(
+        datapack_id=datapack_id,
+        incoming_text=incoming_text,
+        incoming_authority=incoming_authority,
+        candidate_memories=candidates,
+        incoming_memory_id=incoming_memory_id,
+        trace_id=trace_id,
+        is_action_check=is_action_check,
+        trigger_context=trigger_context,
+        proposed_action=proposed_action,
+    )
+    seen_mem_ids = {ev.existing_memory_id for ev in det_events}
+    merged = list(det_events)
+    for ev in sem_events:
+        if ev.existing_memory_id not in seen_mem_ids:
+            merged.append(ev)
+            seen_mem_ids.add(ev.existing_memory_id)
+            if ev.contradiction_id in sem_recs:
+                recommendations[ev.contradiction_id] = sem_recs[ev.contradiction_id]
+    return merged, recommendations
+
+
 def resolve_memory_conflict(
     event: ContradictionEvent,
     existing: MemoryRecord,
     incoming_authority: AuthorityLevel,
     policy: ResolutionPolicy = ResolutionPolicy.AUTHORITY_WINS,
+    recommended_resolution: Optional[str] = None,
 ) -> Tuple[ContradictionEvent, str]:
     """Resolve a conflict between an existing active memory and an incoming memory commit.
 
     Returns (updated_event, winner) where winner is 'existing' | 'incoming' | 'block_human'.
+    Authority hierarchy is strictly enforced even when semantic arbitration suggests supersession.
     """
     now = iso_now()
     if policy == ResolutionPolicy.BLOCK_FOR_HUMAN:
@@ -992,7 +1085,9 @@ def resolve_memory_conflict(
 
     if incoming_rank > existing_rank:
         event.status = ContradictionStatus.AUTO_RESOLVED_INCOMING
-        event.resolution_strategy = "authority_wins"
+        event.resolution_strategy = (
+            "semantic_authority_supersede" if event.detection_source == "semantic_llm" else "authority_wins"
+        )
         event.resolved_by = "firewall_policy"
         event.resolution_note = (
             f"Incoming {incoming_authority.value} outranks existing {existing.authority_level.value}; "
@@ -1002,13 +1097,22 @@ def resolve_memory_conflict(
         return event, "incoming"
 
     if incoming_rank == existing_rank:
+        if recommended_resolution == "escalate_human" and incoming_authority != AuthorityLevel.HUMAN_OVERRIDE:
+            event.status = ContradictionStatus.OPEN
+            event.resolution_strategy = "semantic_escalated_human"
+            event.resolution_note = "Semantic arbitrator flagged ambiguous equal-authority conflict for human review."
+            return event, "block_human"
         if incoming_authority in (
             AuthorityLevel.HUMAN_OVERRIDE,
             AuthorityLevel.COMPLIANCE_POLICY,
             AuthorityLevel.VERIFIED_PROMOTED,
         ):
             event.status = ContradictionStatus.AUTO_RESOLVED_INCOMING
-            event.resolution_strategy = "authority_recency_supersede"
+            event.resolution_strategy = (
+                "semantic_authority_recency_supersede"
+                if event.detection_source == "semantic_llm"
+                else "authority_recency_supersede"
+            )
             event.resolved_by = "firewall_policy"
             event.resolution_note = (
                 f"Equal-authority {incoming_authority.value} update supersedes prior version with full lineage."

@@ -1,4 +1,4 @@
-"""MekoTrace — Auditable Multi-Agent Decision Memory & Contradiction Firewall on YugabyteDB Meko."""
+"""MekoTrace: Auditable Multi-Agent Decision Memory and Contradiction Firewall on YugabyteDB Meko."""
 
 from mekotrace.engine import MekoTraceEngine
 from mekotrace.models import (
@@ -14,6 +14,7 @@ from mekotrace.models import (
     PromotionState,
     ReplayResult,
 )
+from mekotrace.semantic_llm import SemanticLLMArbitrator, SemanticLLMConfig
 
 __all__ = [
     "AuthorityLevel",
@@ -28,4 +29,6 @@ __all__ = [
     "MekoTraceEngine",
     "PromotionState",
     "ReplayResult",
+    "SemanticLLMArbitrator",
+    "SemanticLLMConfig",
 ]

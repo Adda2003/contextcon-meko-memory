@@ -1,4 +1,4 @@
-"""MekoTrace Core Engine — Auditable Multi-Agent Decision Memory & Contradiction Firewall."""
+"""MekoTrace Core Engine: Auditable Multi-Agent Decision Memory and Contradiction Firewall."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from mekotrace.contradiction import (
-    detect_memory_contradictions,
+    detect_hybrid_contradictions,
     detect_stale_reference_contradictions,
     extract_action_claim,
     extract_claim,
@@ -17,6 +17,7 @@ from mekotrace.contradiction import (
 )
 from mekotrace.embeddings import content_sha256
 from mekotrace.meko_client import LocalMekoStore, create_store_from_env
+from mekotrace.semantic_llm import SemanticLLMArbitrator
 from mekotrace.models import (
     AuthorityLevel,
     CommitMemoryResult,
@@ -45,13 +46,37 @@ class MekoTraceEngine:
         self,
         store: Optional[LocalMekoStore] = None,
         default_datapack_name: Optional[str] = None,
+        semantic_arbitrator: Optional[SemanticLLMArbitrator] = None,
+        auto_enable_llm: bool = True,
     ) -> None:
         self.store = store or create_store_from_env()
+        self.semantic_arbitrator = (
+            semantic_arbitrator
+            if semantic_arbitrator is not None
+            else (SemanticLLMArbitrator.from_env() if auto_enable_llm else None)
+        )
         resolved_dp_name = default_datapack_name or os.getenv("MEKO_DEFAULT_DATAPACK") or "mekotrace-enterprise-ops"
         self.default_datapack = self.store.ensure_datapack(
             name=resolved_dp_name,
             description="Primary MekoTrace multi-agent decision memory and contradiction firewall datapack.",
         )
+
+    def get_semantic_llm_telemetry(self) -> Dict[str, Any]:
+        if self.semantic_arbitrator is not None:
+            return self.semantic_arbitrator.get_telemetry()
+        return {
+            "enabled": False,
+            "provider": None,
+            "model": None,
+            "base_url": None,
+            "calls_total": 0,
+            "calls_succeeded": 0,
+            "verdicts_flagged": 0,
+            "retry_count": 0,
+            "error_count": 0,
+            "fallback_count": 0,
+            "last_error": None,
+        }
 
     def _resolve_dp(self, datapack_id: Optional[str]) -> str:
         if not datapack_id:
@@ -132,12 +157,13 @@ class MekoTraceEngine:
         )
 
         active_memories = self.store.list_memories(dp_id, active_only=True)
-        detected = detect_memory_contradictions(
+        detected, sem_recommendations = detect_hybrid_contradictions(
             datapack_id=dp_id,
             incoming_text=content,
             incoming_claim=claim,
             incoming_authority=authority_level,
             active_memories=active_memories,
+            semantic_arbitrator=self.semantic_arbitrator,
             incoming_memory_id=new_mem_id,
             is_action_check=False,
         )
@@ -155,6 +181,7 @@ class MekoTraceEngine:
                 existing=existing,
                 incoming_authority=authority_level,
                 policy=resolution_policy,
+                recommended_resolution=sem_recommendations.get(event.contradiction_id),
             )
             resolved_events.append(updated_ev)
             if winner == "incoming":
@@ -271,14 +298,17 @@ class MekoTraceEngine:
         superseded_memories = [m for m in all_memories if m.superseded_by is not None]
         active_by_id = {m.memory_id: m for m in active_memories}
 
-        contradictions = detect_memory_contradictions(
+        contradictions, _ = detect_hybrid_contradictions(
             datapack_id=dp_id,
             incoming_text=f"{trigger_context} -> {proposed_action}",
             incoming_claim=action_claim,
             incoming_authority=agent_authority,
             active_memories=active_memories,
+            semantic_arbitrator=self.semantic_arbitrator,
             trace_id=trace_id,
             is_action_check=True,
+            trigger_context=trigger_context,
+            proposed_action=proposed_action,
         )
         stale_contradictions = detect_stale_reference_contradictions(
             datapack_id=dp_id,
@@ -460,14 +490,17 @@ class MekoTraceEngine:
             query_attribute=action_claim.attribute,
         )
 
-        replayed_contradictions = detect_memory_contradictions(
+        replayed_contradictions, _ = detect_hybrid_contradictions(
             datapack_id=original.datapack_id,
             incoming_text=f"{original.trigger_context} -> {original.proposed_action}",
             incoming_claim=action_claim,
             incoming_authority=AuthorityLevel.AGENT_LEARNING,
             active_memories=active_at_replay,
+            semantic_arbitrator=self.semantic_arbitrator,
             trace_id=original.trace_id,
             is_action_check=True,
+            trigger_context=original.trigger_context,
+            proposed_action=original.proposed_action,
         )
 
         replayed_checks = [
@@ -625,7 +658,9 @@ class MekoTraceEngine:
     # ---------- Queries & Metrics ----------
     def get_metrics(self, datapack_id: Optional[str] = None) -> Dict[str, Any]:
         dp_id = self._resolve_dp(datapack_id)
-        return self.store.get_datapack_metrics(dp_id)
+        metrics = self.store.get_datapack_metrics(dp_id)
+        metrics["semantic_llm"] = self.get_semantic_llm_telemetry()
+        return metrics
 
     def list_memories(
         self,

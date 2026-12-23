@@ -55,6 +55,7 @@ class ConflictType(str, Enum):
     POLARITY_CONFLICT = "polarity_conflict"
     STATE_VALUE_CONFLICT = "state_value_conflict"
     TEMPORAL_STALE_ACTION = "temporal_stale_action"
+    SEMANTIC_CONFLICT = "semantic_conflict"
 
 
 class ConflictSeverity(str, Enum):
@@ -170,6 +171,8 @@ class ContradictionEvent(BaseModel):
     entity_key: str = ""
     attribute: str = ""
     explanation: str
+    detection_source: str = "deterministic"  # "deterministic" | "semantic_llm"
+    confidence: float = 1.0
     status: ContradictionStatus = ContradictionStatus.OPEN
     resolution_strategy: str = ""
     resolved_by: str = ""

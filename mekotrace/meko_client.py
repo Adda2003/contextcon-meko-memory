@@ -613,6 +613,8 @@ class LocalMekoStore:
                     entity_key TEXT NOT NULL DEFAULT '',
                     attribute TEXT NOT NULL DEFAULT '',
                     explanation TEXT NOT NULL,
+                    detection_source TEXT NOT NULL DEFAULT 'deterministic',
+                    confidence REAL NOT NULL DEFAULT 1.0,
                     status TEXT NOT NULL DEFAULT 'open',
                     resolution_strategy TEXT NOT NULL DEFAULT '',
                     resolved_by TEXT NOT NULL DEFAULT '',
@@ -679,6 +681,13 @@ class LocalMekoStore:
             conv_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(conversations)").fetchall()}
             if "remote_conversation_id" not in conv_cols:
                 self._conn.execute("ALTER TABLE conversations ADD COLUMN remote_conversation_id TEXT")
+            contra_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(contradictions)").fetchall()}
+            if "detection_source" not in contra_cols:
+                self._conn.execute(
+                    "ALTER TABLE contradictions ADD COLUMN detection_source TEXT NOT NULL DEFAULT 'deterministic'"
+                )
+            if "confidence" not in contra_cols:
+                self._conn.execute("ALTER TABLE contradictions ADD COLUMN confidence REAL NOT NULL DEFAULT 1.0")
             self._conn.commit()
 
     # ---------- Datapacks ----------
@@ -1395,9 +1404,9 @@ class LocalMekoStore:
                 INSERT INTO contradictions (
                     contradiction_id, datapack_id, conflict_type, severity, existing_memory_id,
                     existing_content, existing_authority, incoming_memory_id, incoming_content,
-                    incoming_authority, trace_id, entity_key, attribute, explanation, status,
-                    resolution_strategy, resolved_by, resolution_note, created_at, resolved_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    incoming_authority, trace_id, entity_key, attribute, explanation, detection_source,
+                    confidence, status, resolution_strategy, resolved_by, resolution_note, created_at, resolved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.contradiction_id,
@@ -1414,6 +1423,8 @@ class LocalMekoStore:
                     event.entity_key,
                     event.attribute,
                     event.explanation,
+                    event.detection_source,
+                    event.confidence,
                     event.status.value,
                     event.resolution_strategy,
                     event.resolved_by,
@@ -1489,6 +1500,8 @@ class LocalMekoStore:
             entity_key=row["entity_key"],
             attribute=row["attribute"],
             explanation=row["explanation"],
+            detection_source=row["detection_source"] if "detection_source" in row.keys() else "deterministic",
+            confidence=row["confidence"] if "confidence" in row.keys() else 1.0,
             status=ContradictionStatus(row["status"]),
             resolution_strategy=row["resolution_strategy"],
             resolved_by=row["resolved_by"],

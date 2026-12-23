@@ -3,7 +3,7 @@
 Zero external model download, zero GPU, deterministic across platforms, and sub-2ms per query.
 Combines:
 1. Canonicalized domain-aware token vectors (cosine similarity)
-2. Character 3-gram TF weighting (robust to identifiers, regions, SKUs, and morphology)
+2. Character 3-gram TF weighting (tolerant to identifiers, regions, SKUs, and morphology)
 3. Exact entity/attribute metadata boosting (mirroring Meko's entity-boosted hybrid search)
 """
 

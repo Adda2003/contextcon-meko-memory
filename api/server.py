@@ -1,4 +1,4 @@
-"""MekoTrace FastAPI Server — REST API, Native JSON-RPC 2.0 /mcp Server & Interactive Workbench UI."""
+"""MekoTrace FastAPI Server: REST API, Native JSON-RPC 2.0 /mcp Server, and Interactive Workbench UI."""
 
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ MEKOTRACE_MCP_TOOLS = [
 
 def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
     app = FastAPI(
-        title="MekoTrace — Auditable Multi-Agent Decision Memory & Contradiction Firewall",
+        title="MekoTrace: Auditable Multi-Agent Decision Memory and Contradiction Firewall",
         version="1.0.0",
         description="ContextCon submission built on YugabyteDB Meko primitives.",
     )
@@ -274,6 +274,7 @@ def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
             "backend_mode": eng.store.mode,
             "mcp_url": os.getenv("MEKO_MCP_URL", "https://mcp.mekodata.ai/mcp") if eng.store.mode == "mcp" else None,
             "mcp_sync": eng.store.get_sync_telemetry(),
+            "semantic_llm": eng.get_semantic_llm_telemetry(),
             "mcp_endpoint": "/mcp",
             "default_datapack_id": eng.default_datapack.datapack_id,
             "default_datapack_name": eng.default_datapack.datapack_name,
