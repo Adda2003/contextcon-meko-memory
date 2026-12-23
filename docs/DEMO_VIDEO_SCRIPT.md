@@ -30,12 +30,12 @@
   >
   > In the Decision Trace Lineage tab, every decision is stored as an immutable trace linked to its parent decision, retrieved Meko memories, policy checks, and a content-addressed SHA-256 audit artifact via Meko's `artifact_put`. And with **Counterfactual Replay**, we can replay February's $1,200 refund against September's policy state and immediately prove the outcome flips from `EXECUTED` to `BLOCKED`."
 
-## Scene 4: Deep YugabyteDB Meko Architecture & Verified 64-Scenario Benchmark (2:25 – 3:25)
-- **Visual:** Switch to the **Verified Eval Benchmarks** tab showing the 64-scenario comparison table, then briefly flash `mekotrace/meko_client.py` (`MekoMCPProtocolClient` calling `/mcp` with `datapack_create`, `memory_add`, `memory_promote`, `context_search`, `conversation_add_message`, `artifact_put`) and `schema/yugabytedb_schema.sql`.
+## Scene 4: Deep YugabyteDB Meko MCP Architecture & Verified 88-Scenario Benchmark (2:25 – 3:25)
+- **Visual:** Switch to the **Verified Eval Benchmarks** tab showing the 88-scenario 4-system comparison table, then briefly flash `mekotrace/meko_client.py` (stateful `Mcp-Session-Id` Streamable HTTP MCP client calling `/mcp` with exact `yugabyte/meko` tool contracts) and `api/server.py` (`POST /mcp` exposing MekoTrace itself as an MCP server for Claude Code / Cursor).
 - **Voiceover:**
-  > "Under the hood, MekoTrace speaks YugabyteDB Meko's official Streamable HTTP MCP protocol at `/mcp`—so you can point `MEKO_MODE=mcp` straight at Meko Cloud or a local `meko` binary, use our YugabyteDB YSQL schema, or run zero-config locally in 10 seconds.
+  > "Under the hood, MekoTrace speaks YugabyteDB Meko's exact Streamable HTTP MCP protocol at `/mcp`—complete with `Mcp-Session-Id` session management, remote UUID tracking for `memory_promote`, `plan` arrays on `conversation_add_message`, and live sync telemetry. Even better, MekoTrace exposes its own `/mcp` server endpoint so Claude Code or Cursor can call our contradiction firewall directly.
   >
-  > On our deterministic 64-scenario enterprise benchmark—with 20 distractors per scenario and pure natural-language claim extraction—flat vector memory scores 0% on contradiction catching and 0% on temporal policy updates because stale memories rank first. MekoTrace achieves **100% Recall@5**, **100% Contradiction Catch Rate** with **0% false positives**, **100% Temporal Update Accuracy**, **100% Decision Lineage Completeness**, and **89.6% Meko context token savings** at under **12 milliseconds** mean latency."
+  > On our deterministic 88-scenario benchmark—64 core workflows plus 24 hard adversarial stress tests covering cross-entity isolation, safe agent refusals, lower-bound retention rules, time/currency normalization, and unseen services—even a strong recency-weighted vector baseline catches 0% of contradictions and misses 23.5% of temporal updates. MekoTrace achieves **100% Recall@5**, **100% Contradiction Catch Rate** with **0% false positives**, **100% Temporal Update Accuracy**, **100% Decision Lineage Completeness**, and **89.6% Meko context token savings** at **8.6 milliseconds** mean latency."
 
 ## Scene 5: Wrap-Up (3:25 – 3:45)
 - **Visual:** Terminal showing `pytest -v` (all tests passing) and GitHub repo URL.

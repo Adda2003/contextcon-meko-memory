@@ -1,100 +1,256 @@
-"""Tests verifying MekoMCPProtocolClient speaks YugabyteDB Meko's official Streamable HTTP MCP protocol."""
+"""Strict protocol contract tests matching live upstream `github.com/yugabyte/meko` Go MCP handlers."""
 
 from __future__ import annotations
 
-import json
+import json as json_mod
+import re
 import httpx
 import pytest
 
-from mekotrace.meko_client import LocalMekoStore, MekoMCPProtocolClient
+from mekotrace.meko_client import (
+    MCP_PROTOCOL_VERSION,
+    LocalMekoStore,
+    MekoMCPError,
+    MekoMCPProtocolClient,
+    create_store_from_env,
+)
 from mekotrace.models import MemoryRecord
 
+HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
 
-def test_mcp_client_json_and_sse_parsing(monkeypatch: pytest.MonkeyPatch):
-    captured_requests = []
+
+def test_unsupported_meko_mode_raises_value_error(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("MEKO_MODE", "yugabyte")
+    with pytest.raises(ValueError, match="Unsupported MEKO_MODE='yugabyte'"):
+        create_store_from_env(":memory:")
+
+    with pytest.raises(ValueError, match="Unsupported MEKO_MODE='yugabyte'"):
+        LocalMekoStore(db_path=":memory:", mode="yugabyte")
+
+
+def test_mcp_session_lifecycle_headers_and_auto_reinit(monkeypatch: pytest.MonkeyPatch):
+    events = []
+    session_counter = {"n": 0}
+    expired_once = {"done": False}
 
     def mock_post(self, url, headers=None, json=None):
-        captured_requests.append({"url": url, "headers": headers, "body": json})
         req = httpx.Request("POST", url)
-        tool_name = json["params"]["name"]
-        if tool_name == "datapack_create":
-            # Standard application/json MCP reply with structuredContent.result (Meko official shape)
+        method = json.get("method")
+        events.append({"method": method, "headers": dict(headers or {}), "body": json})
+
+        if method == "initialize":
+            session_counter["n"] += 1
+            sid = f"sess-cloud-{session_counter['n']}"
             return httpx.Response(
                 200,
                 request=req,
-                headers={"content-type": "application/json"},
+                headers={"content-type": "application/json", "Mcp-Session-Id": sid},
                 json={
                     "jsonrpc": "2.0",
                     "id": json["id"],
                     "result": {
-                        "content": [{"type": "text", "text": '{"datapack_id":"dp-cloud-123","name":"ops"}'}],
-                        "structuredContent": {"result": '{"datapack_id":"dp-cloud-123","name":"ops"}'},
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "serverInfo": {"name": "Meko", "version": "1.0.0"},
                     },
                 },
             )
-        if tool_name == "memory_add":
-            # Streamable HTTP text/event-stream SSE MCP reply
-            sse_payload = (
-                "event: message\n"
-                'data: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\\"results\\":[{\\"id\\":\\"m-1\\",\\"event\\":\\"ADD\\"}]}"}]}}\n\n'
-            )
+
+        if method == "notifications/initialized":
+            assert headers.get("Mcp-Session-Id") == f"sess-cloud-{session_counter['n']}"
+            return httpx.Response(202, request=req, text="")
+
+        if method == "tools/call":
+            assert headers.get("MCP-Protocol-Version") == MCP_PROTOCOL_VERSION
+            assert headers.get("Mcp-Session-Id") == f"sess-cloud-{session_counter['n']}"
+            # Simulate session expiry (HTTP 404) once on first memory_add call -> client must auto-reinit!
+            if json["params"]["name"] == "memory_add" and not expired_once["done"]:
+                expired_once["done"] = True
+                return httpx.Response(404, request=req, text="session expired")
+
+            tool = json["params"]["name"]
+            args = json["params"]["arguments"]
+            # Strict upstream contract: 32-hex conversation_id on every tool
+            assert HEX32_RE.match(args.get("conversation_id", "")), f"Bad conversation_id on {tool}: {args}"
+
+            if tool == "datapack_create":
+                # Strict upstream contract: NO unknown `description` argument on datapack_create!
+                assert "description" not in args, "datapack_create must NOT send unknown `description` arg"
+                assert set(args.keys()) <= {"name", "conversation_id", "folder_id"}
+                return httpx.Response(
+                    200,
+                    request=req,
+                    headers={"content-type": "application/json"},
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": json["id"],
+                        "result": {
+                            "content": [{"type": "text", "text": '{"datapack_id":"dp-cloud-123","name":"ops"}'}],
+                            "structuredContent": {"result": '{"datapack_id":"dp-cloud-123","name":"ops"}'},
+                            "isError": False,
+                        },
+                    },
+                )
+
+            if tool == "memory_add":
+                # Strict upstream contract: `text` required string + `metadata` JSON string
+                assert isinstance(args.get("text"), str) and len(args["text"]) > 0
+                assert "messages" not in args
+                assert isinstance(args.get("metadata"), str)
+                parsed_meta = json_mod.loads(args["metadata"]) if isinstance(args["metadata"], str) else None
+                assert isinstance(parsed_meta, dict)
+                # Return Streamable HTTP SSE response
+                sse = (
+                    "event: message\n"
+                    'data: {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\\"results\\":[{\\"id\\":\\"11111111-2222-3333-4444-555555555555\\",\\"event\\":\\"ADD\\"}]}"}]}}\n\n'
+                )
+                return httpx.Response(200, request=req, headers={"content-type": "text/event-stream"}, text=sse)
+
+        return httpx.Response(200, request=req, headers={"content-type": "application/json"}, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    monkeypatch.setattr(httpx.Client, "post", mock_post)
+
+    client = MekoMCPProtocolClient(mcp_url="https://mcp.mekodata.ai/mcp", api_key="meko-secret-key")
+    created = client.datapack_create(name="ops")
+    assert created["datapack_id"] == "dp-cloud-123"
+    assert client.session_id == "sess-cloud-1"
+
+    added = client.memory_add(
+        datapack_id="dp-cloud-123",
+        text="Cap EU-West refunds at $500.",
+        agent_id="billing-agent",
+        metadata={"memory_type": "policy"},
+    )
+    assert added["results"][0]["id"] == "11111111-2222-3333-4444-555555555555"
+    # Session re-initialized after 404 expiry!
+    assert client.session_id == "sess-cloud-2"
+    methods = [e["method"] for e in events]
+    assert methods.count("initialize") == 2
+    assert methods.count("notifications/initialized") == 2
+
+
+def test_mcp_error_detection_is_error_and_inband(monkeypatch: pytest.MonkeyPatch):
+    def mock_post(self, url, headers=None, json=None):
+        req = httpx.Request("POST", url)
+        m = json.get("method")
+        if m == "initialize":
+            return httpx.Response(200, request=req, json={"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": MCP_PROTOCOL_VERSION}})
+        if m == "notifications/initialized":
+            return httpx.Response(202, request=req, text="")
+        tool = json["params"]["name"]
+        if tool == "memory_add":
             return httpx.Response(
                 200,
                 request=req,
-                headers={"content-type": "text/event-stream"},
-                text=sse_payload,
+                json={"jsonrpc": "2.0", "id": json["id"], "result": {"isError": True, "content": [{"type": "text", "text": "invalid_argument"}]}},
             )
         return httpx.Response(
             200,
             request=req,
-            headers={"content-type": "application/json"},
-            json={"jsonrpc": "2.0", "id": json["id"], "result": {"content": [{"type": "text", "text": "{}"}]}},
+            json={"jsonrpc": "2.0", "id": json["id"], "result": {"isError": False, "content": [{"type": "text", "text": '{"error":"datapack_access_denied","detail":"missing"}'}]}},
         )
 
     monkeypatch.setattr(httpx.Client, "post", mock_post)
+    client = MekoMCPProtocolClient(mcp_url="http://127.0.0.1:7777/mcp")
 
-    client = MekoMCPProtocolClient(mcp_url="https://mcp.mekodata.ai/mcp", api_key="test-token-xyz")
-    created = client.datapack_create(name="ops", description="enterprise ops")
-    assert created["datapack_id"] == "dp-cloud-123"
+    with pytest.raises(MekoMCPError, match="invalid_argument"):
+        client.memory_add(datapack_id="dp-1", text="test")
 
-    added = client.memory_add(datapack_id="dp-cloud-123", text="Cap refunds at $500", agent_id="billing")
-    assert added["results"][0]["event"] == "ADD"
-
-    # Verify official Meko headers and JSON-RPC 2.0 envelope
-    assert captured_requests[0]["url"] == "https://mcp.mekodata.ai/mcp"
-    assert captured_requests[0]["headers"]["Authorization"] == "Bearer test-token-xyz"
-    assert "text/event-stream" in captured_requests[0]["headers"]["Accept"]
-    assert captured_requests[0]["body"]["method"] == "tools/call"
-    assert captured_requests[0]["body"]["params"]["name"] == "datapack_create"
-    assert captured_requests[1]["body"]["params"]["name"] == "memory_add"
+    with pytest.raises(MekoMCPError, match="datapack_access_denied"):
+        client.memory_promote(datapack_id="dp-1", memory_ids=["uuid-1"])
 
 
-def test_local_store_mirrors_to_mcp_when_in_mcp_mode(monkeypatch: pytest.MonkeyPatch):
-    called_tools = []
+def test_store_mcp_sync_forwards_remote_uuids_plan_list_context_merge_and_telemetry(monkeypatch: pytest.MonkeyPatch):
+    calls = []
 
     def mock_call_tool(self, name, arguments):
-        called_tools.append((name, arguments))
+        calls.append((name, arguments))
         if name == "datapack_list":
+            assert HEX32_RE.match(arguments["conversation_id"])
             return []
         if name == "datapack_create":
-            return {"datapack_id": "remote-dp-999", "name": arguments["name"]}
-        return {"ok": True}
+            assert "description" not in arguments
+            assert HEX32_RE.match(arguments["conversation_id"])
+            return {"datapack_id": "remote-dp-777", "name": arguments["name"]}
+        if name == "datapack_update":
+            return {"message": "datapack updated"}
+        if name == "memory_add":
+            assert isinstance(arguments["text"], str)
+            assert isinstance(arguments["metadata"], str)
+            assert HEX32_RE.match(arguments["conversation_id"])
+            return {"results": [{"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "event": "ADD"}]}
+        if name == "memory_promote":
+            assert arguments["memory_ids"] == ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]
+            assert HEX32_RE.match(arguments["conversation_id"])
+            assert arguments["agent_id"] == "sre-agent"
+            return {"inserted_ids": arguments["memory_ids"], "updated_ids": [], "not_found_ids": []}
+        if name == "conversation_create":
+            return {"id": "99999999888877776666555544443333", "title": arguments["title"]}
+        if name == "conversation_add_message":
+            assert arguments["conversation_id"] == "99999999888877776666555544443333"
+            assert isinstance(arguments["plan"], list), "plan MUST be List[str]"
+            return {"status": "accepted", "message_id": "msg-1"}
+        if name == "context_search":
+            return {
+                "results": {
+                    "memory": [
+                        {
+                            "id": "remote-only-mem-1",
+                            "memory": "Remote Meko Cloud fact: payments-db SLA requires <50ms p99.",
+                            "score": 0.88,
+                            "raw_similarity_score": 0.85,
+                        }
+                    ],
+                    "knowledge_base": [],
+                }
+            }
+        if name == "artifact_put":
+            assert HEX32_RE.match(arguments["conversation_id"])
+            return {"artifact_id": "art-1", "content_hash": "abc"}
+        return {}
 
     monkeypatch.setattr(MekoMCPProtocolClient, "call_tool", mock_call_tool)
-    mcp_client = MekoMCPProtocolClient(mcp_url="http://127.0.0.1:7777/mcp", api_key="local-key")
+    mcp_client = MekoMCPProtocolClient(mcp_url="https://mcp.mekodata.ai/mcp", api_key="live-key")
     store = LocalMekoStore(db_path=":memory:", mode="mcp", mcp_client=mcp_client)
 
-    dp = store.ensure_datapack("cloud-sync-pack", "test remote sync")
-    assert dp.remote_datapack_id == "remote-dp-999"
+    dp = store.ensure_datapack("cloud-ops-pack", "production governance")
+    assert dp.remote_datapack_id == "remote-dp-777"
 
-    mem = MemoryRecord(memory_id="mem-sync-1", datapack_id=dp.datapack_id, content="Failover to eu-central-1.")
-    store.insert_memory(mem)
+    mem = MemoryRecord(
+        memory_id="local-uuid-1",
+        datapack_id=dp.datapack_id,
+        content="Payments-DB failover region is eu-central-1.",
+        agent_id="sre-agent",
+    )
+    inserted = store.insert_memory(mem)
+    assert inserted.remote_memory_id == "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    # Promote must forward the REAL remote Meko UUID (not local-uuid-1!)
     store.promote_memory(dp.datapack_id, mem.memory_id)
+
+    # Conversation must call conversation_create BEFORE conversation_add_message, and pass plan as list[str]
+    cid = store.ensure_conversation(dp.datapack_id, "sre-agent", "Sev1 failover")
+    store.add_conversation_turn(
+        dp.datapack_id,
+        cid,
+        "sre-agent",
+        input_text="Failover check",
+        output_text="Routed to eu-central-1",
+        reasoning="Active policy verified",
+        plan=["Step 1: check policy", "Step 2: failover"],
+    )
+
+    # context_search must query & merge remote Meko Cloud hits
+    hits, _ = store.context_search(dp.datapack_id, "payments-db SLA p99", agent_id="sre-agent", limit=5)
+    assert any("Remote Meko Cloud fact" in h.content for h in hits)
+
     store.put_artifact(dp.datapack_id, "trace.json", {"trace_id": "t1"})
 
-    tool_names = [t[0] for t in called_tools]
-    assert "datapack_create" in tool_names
-    assert "memory_add" in tool_names
-    assert "memory_promote" in tool_names
-    assert "artifact_put" in tool_names
+    telemetry = store.get_sync_telemetry()
+    assert telemetry["remote_connected"] is True
+    assert telemetry["remote_synced_count"] >= 8
+    assert telemetry["remote_error_count"] == 0
+    assert telemetry["last_sync_error"] is None
+
+    tool_seq = [c[0] for c in calls]
+    assert tool_seq.index("conversation_create") < tool_seq.index("conversation_add_message")
     store.close()

@@ -115,6 +115,7 @@ class MemoryRecord(BaseModel):
     superseded_by: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
     content_hash: str = ""
+    remote_memory_id: Optional[str] = None
     created_at: str = Field(default_factory=iso_now)
     updated_at: str = Field(default_factory=iso_now)
 

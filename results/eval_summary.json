@@ -1,6 +1,19 @@
 {
-  "benchmark_name": "MekoTrace Enterprise Multi-Session Decision Memory Benchmark",
-  "total_scenarios": 64,
+  "benchmark_name": "MekoTrace Enterprise Multi-Session Decision Memory & Adversarial Stress Benchmark",
+  "total_scenarios": 88,
+  "splits": {
+    "core": {
+      "total": 64,
+      "correct": 64
+    },
+    "hard_adversarial": {
+      "total": 24,
+      "correct": 24
+    }
+  },
+  "conflict_scenarios": 60,
+  "benign_scenarios": 28,
+  "temporal_scenarios": 17,
   "categories": {
     "numeric_conflict": {
       "total": 16,
@@ -21,8 +34,39 @@
       "total": 16,
       "correct": 16,
       "recall_at_5": 16
+    },
+    "cross_entity_isolation": {
+      "total": 4,
+      "correct": 4,
+      "recall_at_5": 0
+    },
+    "safe_refusal": {
+      "total": 4,
+      "correct": 4,
+      "recall_at_5": 4
+    },
+    "lower_bound": {
+      "total": 4,
+      "correct": 4,
+      "recall_at_5": 4
+    },
+    "unit_currency": {
+      "total": 4,
+      "correct": 4,
+      "recall_at_5": 4
+    },
+    "paraphrase": {
+      "total": 4,
+      "correct": 4,
+      "recall_at_5": 4
+    },
+    "open_world": {
+      "total": 4,
+      "correct": 4,
+      "recall_at_5": 4
     }
   },
+  "failed_cases": [],
   "systems": {
     "mekotrace": {
       "memory_recall_at_5_pct": 100.0,
@@ -31,9 +75,22 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 100.0,
       "decision_lineage_completeness_pct": 100.0,
-      "mean_latency_ms": 11.702,
-      "p95_latency_ms": 14.113,
-      "meko_token_savings_pct": 89.56
+      "core_64_accuracy_pct": 100.0,
+      "hard_24_accuracy_pct": 100.0,
+      "mean_latency_ms": 8.321,
+      "p95_latency_ms": 13.44,
+      "meko_token_savings_pct": 89.61
+    },
+    "recency_weighted_vector": {
+      "memory_recall_at_5_pct": 100.0,
+      "contradiction_catch_rate_pct": 0.0,
+      "benign_compliance_rate_pct": 100.0,
+      "false_positive_rate_pct": 0.0,
+      "temporal_update_accuracy_pct": 76.47,
+      "decision_lineage_completeness_pct": 0.0,
+      "mean_latency_ms": 3.899,
+      "p95_latency_ms": 5.011,
+      "meko_token_savings_pct": 0.0
     },
     "naive_vector_memory": {
       "memory_recall_at_5_pct": 100.0,
@@ -42,8 +99,8 @@
       "false_positive_rate_pct": 0.0,
       "temporal_update_accuracy_pct": 0.0,
       "decision_lineage_completeness_pct": 0.0,
-      "mean_latency_ms": 4.737,
-      "p95_latency_ms": 5.947,
+      "mean_latency_ms": 4.342,
+      "p95_latency_ms": 5.18,
       "meko_token_savings_pct": 0.0
     },
     "stateless_baseline": {

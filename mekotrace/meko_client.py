@@ -1,10 +1,11 @@
 """YugabyteDB Meko Client & Storage Backends.
 
-Supports three seamless runtime modes with identical APIs:
-  1. `local`    -> Zero-config embedded Meko-compatible Context Engine (SQLite + hybrid search)
-  2. `mcp`      -> Live YugabyteDB Meko MCP Server (Streamable HTTP JSON-RPC 2.0 at /mcp)
-                   Works with Meko Cloud (https://mcp.mekodata.ai/mcp) or local `meko` binary (http://127.0.0.1:7777/mcp)
-  3. `yugabyte` -> Direct YugabyteDB / PostgreSQL YSQL database via `MEKO_DATABASE_URL`
+Supports two honest, fully functional runtime modes with identical APIs:
+  1. `local` -> Zero-config embedded Meko-compatible Context Engine (SQLite + hybrid search)
+  2. `mcp`   -> Live YugabyteDB Meko MCP Server (Streamable HTTP JSON-RPC 2.0 at /mcp)
+                Works with Meko Cloud (https://mcp.mekodata.ai/mcp) or local `meko` binary (http://127.0.0.1:7777/mcp)
+
+For distributed YugabyteDB YSQL deployment, apply `schema/yugabytedb_schema.sql`.
 """
 
 from __future__ import annotations
@@ -44,20 +45,38 @@ from mekotrace.models import (
     iso_now,
 )
 
+MCP_PROTOCOL_VERSION = "2025-03-26"
+SUPPORTED_MODES = ("local", "mcp")
 
-def _normalize_ts(ts: Optional[str]) -> str:
-    return ts or iso_now()
+
+def to_meko_conv_id(raw: Optional[str] = None) -> str:
+    """Return a valid 32-hex Meko conversation_id (hyphens stripped, deterministic if raw provided)."""
+    if raw:
+        cleaned = raw.replace("-", "").strip().lower()
+        if len(cleaned) == 32 and all(c in "0123456789abcdef" for c in cleaned):
+            return cleaned
+        return hashlib.md5(raw.encode("utf-8")).hexdigest()
+    return uuid.uuid4().hex
+
+
+class MekoMCPError(RuntimeError):
+    """Raised when a remote Meko MCP server returns an RPC, HTTP, or in-band tool error."""
 
 
 class MekoMCPProtocolClient:
     """Real YugabyteDB Meko Streamable HTTP MCP client (JSON-RPC 2.0 over /mcp).
 
-    Implements the official Meko MCP specification documented in yugabyte/meko `src/meko/docs/api.md`:
-    - POST /mcp with `Accept: application/json, text/event-stream`
-    - `Authorization: Bearer <token>`
-    - Official tool surface: datapack_create, datapack_list, memory_add, memory_search,
-      memory_get_all, memory_promote, context_search, conversation_create,
-      conversation_add_message, artifact_put, artifact_get.
+    Matches the exact upstream `github.com/yugabyte/meko` Go MCP handlers
+    (`datapacks.go`, `memories.go`, `conversations.go`, `artifacts.go`, `search.go`):
+    - Stateful/stateless Streamable HTTP session lifecycle:
+      1. `initialize` (captures optional `Mcp-Session-Id` response header)
+      2. `notifications/initialized`
+      3. `tools/call` carrying `Mcp-Session-Id` (when present) and `MCP-Protocol-Version`
+      4. Automatic single re-initialization on HTTP 400/404 session expiry
+    - Strict upstream tool schemas (32-hex `conversation_id`, `text` + JSON-stringified `metadata`
+      on `memory_add`, `plan: list[str]` on `conversation_add_message`, no unknown `description`
+      on `datapack_create`, real remote UUIDs forwarded on `memory_promote`).
+    - Explicit inspection of `result.isError == True` and in-band `{"error": ...}` payloads.
     """
 
     def __init__(
@@ -65,30 +84,74 @@ class MekoMCPProtocolClient:
         mcp_url: str = "https://mcp.mekodata.ai/mcp",
         api_key: str = "",
         timeout_seconds: float = 15.0,
+        default_conversation_id: Optional[str] = None,
     ) -> None:
         self.mcp_url = mcp_url.rstrip("/")
         self.api_key = api_key
         self.timeout_seconds = timeout_seconds
+        self.default_conversation_id = to_meko_conv_id(default_conversation_id or "mekotrace-service-session")
         self._req_id = 0
         self._lock = threading.Lock()
+        self._initialized = False
+        self.session_id: Optional[str] = None
 
     def _next_id(self) -> int:
         with self._lock:
             self._req_id += 1
             return self._req_id
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self, include_session: bool = True) -> Dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
             "X-Meko-Client": "mekotrace",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if include_session and self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
         return headers
 
-    def call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Invoke a Meko MCP tool via JSON-RPC 2.0 `tools/call`."""
+    def initialize(self, force: bool = False) -> Optional[str]:
+        """Perform MCP `initialize` + `notifications/initialized` handshake."""
+        with self._lock:
+            if self._initialized and not force:
+                return self.session_id
+            self.session_id = None
+            init_payload = {
+                "jsonrpc": "2.0",
+                "id": self._req_id + 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "MekoTrace", "version": "1.0.0"},
+                },
+            }
+            self._req_id += 1
+
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            resp = client.post(self.mcp_url, headers=self._headers(include_session=False), json=init_payload)
+            resp.raise_for_status()
+            sid = resp.headers.get("mcp-session-id") or resp.headers.get("Mcp-Session-Id")
+            data = self._parse_mcp_response(resp)
+            if "error" in data and isinstance(data["error"], dict):
+                raise MekoMCPError(f"Meko MCP initialize error: {data['error']}")
+
+            with self._lock:
+                self.session_id = sid
+                self._initialized = True
+
+            # Send notifications/initialized (202 Accepted or 200 OK)
+            notif_payload = {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}
+            n_resp = client.post(self.mcp_url, headers=self._headers(include_session=True), json=notif_payload)
+            if n_resp.status_code not in (200, 202, 204):
+                n_resp.raise_for_status()
+
+        return self.session_id
+
+    def _post_tool_call(self, name: str, arguments: Dict[str, Any]) -> httpx.Response:
         payload = {
             "jsonrpc": "2.0",
             "id": self._next_id(),
@@ -96,35 +159,66 @@ class MekoMCPProtocolClient:
             "params": {"name": name, "arguments": arguments},
         }
         with httpx.Client(timeout=self.timeout_seconds) as client:
-            resp = client.post(self.mcp_url, headers=self._headers(), json=payload)
-            resp.raise_for_status()
-            data = self._parse_mcp_response(resp)
+            return client.post(self.mcp_url, headers=self._headers(include_session=True), json=payload)
+
+    def call_tool(self, name: str, arguments: Dict[str, Any]) -> Any:
+        """Invoke a Meko MCP tool via JSON-RPC 2.0 `tools/call` with session lifecycle & error validation."""
+        if not self._initialized:
+            self.initialize()
+
+        resp = self._post_tool_call(name, arguments)
+        # Auto-reinitialize once on stateful session expiry (HTTP 400 or 404)
+        if resp.status_code in (400, 404):
+            self.initialize(force=True)
+            resp = self._post_tool_call(name, arguments)
+
+        resp.raise_for_status()
+        data = self._parse_mcp_response(resp)
 
         if "error" in data and isinstance(data["error"], dict):
-            raise RuntimeError(f"Meko MCP RPC error ({name}): {data['error']}")
+            raise MekoMCPError(f"Meko MCP JSON-RPC error ({name}): {data['error']}")
 
         result = data.get("result", {})
         if isinstance(result, dict):
-            # Official Meko reply shape: content[0].text (JSON string) or structuredContent.result
+            if result.get("isError") is True:
+                err_text = ""
+                content = result.get("content", [])
+                if content and isinstance(content, list):
+                    err_text = str(content[0].get("text", ""))
+                raise MekoMCPError(f"Meko MCP tool error ({name}): {err_text or result}")
+
+            parsed: Any = None
             structured = result.get("structuredContent", {})
             if isinstance(structured, dict) and "result" in structured:
                 raw = structured["result"]
-                return json.loads(raw) if isinstance(raw, str) else raw
-            content = result.get("content", [])
-            if content and isinstance(content, list):
-                txt = content[0].get("text", "")
-                if txt:
-                    try:
-                        return json.loads(txt)
-                    except json.JSONDecodeError:
-                        return {"raw_text": txt}
-        return result if isinstance(result, dict) else {"result": result}
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+            else:
+                content = result.get("content", [])
+                if content and isinstance(content, list):
+                    txt = content[0].get("text", "")
+                    if txt:
+                        try:
+                            parsed = json.loads(txt)
+                        except json.JSONDecodeError:
+                            if txt.strip().startswith("Error:"):
+                                raise MekoMCPError(f"Meko MCP tool error ({name}): {txt}")
+                            parsed = {"raw_text": txt}
+            if parsed is None:
+                parsed = result
+
+            # Check in-band Meko error object: {"error": "<code>", "detail": "<text>"}
+            if isinstance(parsed, dict) and parsed.get("error"):
+                raise MekoMCPError(
+                    f"Meko MCP in-band error ({name}): {parsed.get('error')} - {parsed.get('detail', '')}"
+                )
+            return parsed
+
+        return result
 
     @staticmethod
     def _parse_mcp_response(resp: httpx.Response) -> Dict[str, Any]:
         ctype = resp.headers.get("content-type", "")
         if "text/event-stream" in ctype:
-            # Parse SSE `data: {...}` lines
             last_obj: Dict[str, Any] = {}
             for line in resp.text.splitlines():
                 if line.startswith("data:"):
@@ -135,34 +229,74 @@ class MekoMCPProtocolClient:
                         except json.JSONDecodeError:
                             pass
             return last_obj
+        if not resp.text.strip():
+            return {}
         return resp.json()
 
-    # Typed wrappers matching Meko's official MCP tool names
-    def datapack_list(self, query: str = "", limit: int = 50) -> Any:
-        args: Dict[str, Any] = {"limit": limit}
+    # ---------- Official yugabyte/meko MCP Tool Wrappers ----------
+    def datapack_list(
+        self,
+        query: str = "",
+        limit: int = 50,
+        conversation_id: Optional[str] = None,
+    ) -> Any:
+        args: Dict[str, Any] = {
+            "limit": limit,
+            "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
+        }
         if query:
             args["query"] = query
         return self.call_tool("datapack_list", args)
 
-    def datapack_create(self, name: str, description: str = "") -> Dict[str, Any]:
-        return self.call_tool("datapack_create", {"name": name, "description": description})
+    def datapack_create(
+        self,
+        name: str,
+        conversation_id: Optional[str] = None,
+        folder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Exact `datapacks.go` contract: `name`, `conversation_id`, optional `folder_id` (NO `description`)."""
+        args: Dict[str, Any] = {
+            "name": name,
+            "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
+        }
+        if folder_id:
+            args["folder_id"] = folder_id
+        return self.call_tool("datapack_create", args)
+
+    def datapack_update(
+        self,
+        datapack_id: str,
+        description: Optional[str] = None,
+        name: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {
+            "datapack_id": datapack_id,
+            "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
+        }
+        if description is not None:
+            args["description"] = description
+        if name is not None:
+            args["name"] = name
+        return self.call_tool("datapack_update", args)
 
     def memory_add(
         self,
         datapack_id: str,
         text: str,
         agent_id: str = "meko_agent",
-        conversation_id: str = "mekotrace-default",
+        conversation_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        """Exact `memories.go` contract: required `text`, 32-hex `conversation_id`, JSON-stringified `metadata`."""
         args: Dict[str, Any] = {
             "datapack_id": datapack_id,
-            "messages": [{"role": "user", "content": text}],
-            "agent_id": agent_id,
-            "conversation_id": conversation_id,
+            "text": text,
+            "agent_id": agent_id or "meko_agent",
+            "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
         }
         if metadata:
-            args["metadata"] = metadata
+            args["metadata"] = json.dumps(metadata, sort_keys=True)
         return self.call_tool("memory_add", args)
 
     def memory_search(
@@ -170,7 +304,7 @@ class MekoMCPProtocolClient:
         datapack_id: str,
         query: str,
         agent_id: str = "meko_agent",
-        conversation_id: str = "mekotrace-default",
+        conversation_id: Optional[str] = None,
         limit: int = 10,
     ) -> Dict[str, Any]:
         return self.call_tool(
@@ -178,31 +312,48 @@ class MekoMCPProtocolClient:
             {
                 "datapack_id": datapack_id,
                 "query": query,
-                "agent_id": agent_id,
-                "conversation_id": conversation_id,
+                "agent_id": agent_id or "meko_agent",
+                "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
                 "limit": limit,
             },
         )
 
-    def memory_promote(self, datapack_id: str, memory_ids: List[str]) -> Dict[str, Any]:
-        return self.call_tool("memory_promote", {"datapack_id": datapack_id, "memory_ids": memory_ids})
+    def memory_promote(
+        self,
+        datapack_id: str,
+        memory_ids: List[str],
+        agent_id: str = "meko_agent",
+        conversation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Exact `memories.go` contract: `datapack_id`, `memory_ids` (remote Meko UUIDs), `agent_id`, `conversation_id`."""
+        return self.call_tool(
+            "memory_promote",
+            {
+                "datapack_id": datapack_id,
+                "memory_ids": memory_ids,
+                "agent_id": agent_id or "meko_agent",
+                "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
+            },
+        )
 
     def context_search(
         self,
         datapack_id: str,
         query: str,
         agent_id: str = "meko_agent",
-        conversation_id: str = "mekotrace-default",
+        conversation_id: Optional[str] = None,
         limit: int = 10,
+        force_source: str = "auto",
     ) -> Dict[str, Any]:
         return self.call_tool(
             "context_search",
             {
                 "datapack_id": datapack_id,
                 "query": query,
-                "agent_id": agent_id,
-                "conversation_id": conversation_id,
+                "agent_id": agent_id or "meko_agent",
+                "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
                 "limit": limit,
+                "force_source": force_source,
             },
         )
 
@@ -216,13 +367,13 @@ class MekoMCPProtocolClient:
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {
             "datapack_id": datapack_id,
-            "agent_id": agent_id,
+            "agent_id": agent_id or "meko_agent",
             "title": title,
         }
         if session_id:
             args["session_id"] = session_id
         if metadata:
-            args["metadata"] = metadata
+            args["metadata"] = json.dumps(metadata, sort_keys=True)
         return self.call_tool("conversation_create", args)
 
     def conversation_add_message(
@@ -233,20 +384,22 @@ class MekoMCPProtocolClient:
         input_text: str,
         output_text: str,
         reasoning: str = "",
-        plan: str = "",
+        plan: Optional[List[str]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        return self.call_tool(
-            "conversation_add_message",
-            {
-                "datapack_id": datapack_id,
-                "conversation_id": conversation_id,
-                "agent_id": agent_id,
-                "input": input_text,
-                "output": output_text,
-                "reasoning": reasoning,
-                "plan": plan,
-            },
-        )
+        """Exact `conversations.go` contract: `plan` MUST be `List[str]`, `metadata` JSON string."""
+        args: Dict[str, Any] = {
+            "datapack_id": datapack_id,
+            "conversation_id": to_meko_conv_id(conversation_id),
+            "agent_id": agent_id or "meko_agent",
+            "input": input_text,
+            "output": output_text,
+            "reasoning": reasoning,
+            "plan": list(plan) if plan is not None else [],
+        }
+        if metadata:
+            args["metadata"] = json.dumps(metadata, sort_keys=True)
+        return self.call_tool("conversation_add_message", args)
 
     def artifact_put(
         self,
@@ -255,7 +408,7 @@ class MekoMCPProtocolClient:
         content_bytes: bytes,
         content_type: str = "application/json",
         agent_id: str = "meko_agent",
-        conversation_id: str = "mekotrace-default",
+        conversation_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         return self.call_tool(
             "artifact_put",
@@ -264,21 +417,32 @@ class MekoMCPProtocolClient:
                 "filename": filename,
                 "content_type": content_type,
                 "content_base64": base64.b64encode(content_bytes).decode("ascii"),
-                "agent_id": agent_id,
-                "conversation_id": conversation_id,
+                "agent_id": agent_id or "meko_agent",
+                "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
             },
         )
 
-    def artifact_get(self, datapack_id: str, content_hash: str) -> Dict[str, Any]:
-        return self.call_tool("artifact_get", {"datapack_id": datapack_id, "content_hash": content_hash})
+    def artifact_get(
+        self,
+        datapack_id: str,
+        content_hash: str,
+        agent_id: str = "meko_agent",
+        conversation_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.call_tool(
+            "artifact_get",
+            {
+                "datapack_id": datapack_id,
+                "content_hash": content_hash,
+                "agent_id": agent_id or "meko_agent",
+                "conversation_id": to_meko_conv_id(conversation_id or self.default_conversation_id),
+            },
+        )
 
 
 class LocalMekoStore:
-    """Embedded Meko-compatible Context Engine backed by SQLite (zero-config local mode).
-
-    Mirrors Meko's real datapack stores (memories, promoted collective KB, conversations,
-    decision traces, contradictions, content-addressed artifacts, call_log, and context_gaps).
-    Can also operate as a fast local temporal/firewall overlay synced with a live Meko MCP server.
+    """Embedded Meko-compatible Context Engine backed by SQLite (`local` mode)
+    or synchronized temporal/firewall overlay backed by live Meko MCP (`mcp` mode).
     """
 
     def __init__(
@@ -287,10 +451,21 @@ class LocalMekoStore:
         mode: str = "local",
         mcp_client: Optional[MekoMCPProtocolClient] = None,
     ) -> None:
+        if mode not in SUPPORTED_MODES:
+            raise ValueError(
+                f"Unsupported MEKO_MODE='{mode}'. Supported runtime modes: {SUPPORTED_MODES}. "
+                "For YugabyteDB YSQL deployment, apply schema/yugabytedb_schema.sql."
+            )
         self.db_path = db_path
         self.mode = mode
         self.mcp_client = mcp_client
         self._lock = threading.RLock()
+
+        # Live remote MCP sync telemetry (never silently swallow errors)
+        self.remote_synced_count: int = 0
+        self.remote_error_count: int = 0
+        self.last_sync_error: Optional[str] = None
+        self.remote_connected: bool = False
 
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +476,25 @@ class LocalMekoStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    def get_sync_telemetry(self) -> Dict[str, Any]:
+        return {
+            "remote_connected": self.remote_connected if self.mode == "mcp" else False,
+            "remote_synced_count": self.remote_synced_count,
+            "remote_error_count": self.remote_error_count,
+            "last_sync_error": self.last_sync_error,
+            "mcp_session_id": self.mcp_client.session_id if self.mcp_client else None,
+        }
+
+    def _record_remote_ok(self) -> None:
+        with self._lock:
+            self.remote_synced_count += 1
+            self.remote_connected = True
+
+    def _record_remote_err(self, op: str, exc: Exception) -> None:
+        with self._lock:
+            self.remote_error_count += 1
+            self.last_sync_error = f"{op}: {exc}"
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -339,6 +533,7 @@ class LocalMekoStore:
                     superseded_by TEXT,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     content_hash TEXT NOT NULL,
+                    remote_memory_id TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -350,6 +545,7 @@ class LocalMekoStore:
                     datapack_id TEXT NOT NULL,
                     agent_id TEXT NOT NULL,
                     title TEXT NOT NULL DEFAULT '',
+                    remote_conversation_id TEXT,
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -468,6 +664,13 @@ class LocalMekoStore:
                 );
                 """
             )
+            # Safe migration for existing local DB files created before remote_* columns
+            mem_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(memories)").fetchall()}
+            if "remote_memory_id" not in mem_cols:
+                self._conn.execute("ALTER TABLE memories ADD COLUMN remote_memory_id TEXT")
+            conv_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(conversations)").fetchall()}
+            if "remote_conversation_id" not in conv_cols:
+                self._conn.execute("ALTER TABLE conversations ADD COLUMN remote_conversation_id TEXT")
             self._conn.commit()
 
     # ---------- Datapacks ----------
@@ -484,16 +687,21 @@ class LocalMekoStore:
             if self.mode == "mcp" and self.mcp_client:
                 try:
                     existing = self.mcp_client.datapack_list(query=name, limit=20)
+                    self._record_remote_ok()
                     if isinstance(existing, list):
                         for item in existing:
                             if item.get("datapack_name") == name:
                                 remote_id = item.get("datapack_id")
                                 break
                     if not remote_id:
-                        created = self.mcp_client.datapack_create(name=name, description=description)
+                        created = self.mcp_client.datapack_create(name=name)
+                        self._record_remote_ok()
                         remote_id = created.get("datapack_id")
-                except Exception:
-                    # Graceful degradation if remote MCP is temporarily unreachable
+                        if remote_id and description:
+                            self.mcp_client.datapack_update(datapack_id=remote_id, description=description)
+                            self._record_remote_ok()
+                except Exception as exc:
+                    self._record_remote_err("ensure_datapack", exc)
                     remote_id = None
 
             now = iso_now()
@@ -546,15 +754,15 @@ class LocalMekoStore:
         if not mem.content_hash:
             mem.content_hash = content_sha256(mem.content)
 
-        # Optionally mirror to live Meko MCP server
+        # Mirror to live Meko MCP server and capture authoritative remote Meko UUID
         dp = self.get_datapack(mem.datapack_id)
         if self.mode == "mcp" and self.mcp_client and dp and dp.remote_datapack_id:
             try:
-                self.mcp_client.memory_add(
+                reply = self.mcp_client.memory_add(
                     datapack_id=dp.remote_datapack_id,
                     text=mem.content,
                     agent_id=mem.agent_id,
-                    conversation_id=mem.conversation_id or "mekotrace-session",
+                    conversation_id=mem.conversation_id or None,
                     metadata={
                         **mem.metadata,
                         "mekotrace_id": mem.memory_id,
@@ -565,8 +773,15 @@ class LocalMekoStore:
                         "valid_from": mem.valid_from,
                     },
                 )
-            except Exception:
-                pass
+                self._record_remote_ok()
+                if isinstance(reply, dict):
+                    results = reply.get("results", [])
+                    if isinstance(results, list) and results and isinstance(results[0], dict):
+                        mem.remote_memory_id = results[0].get("id")
+                    elif reply.get("id"):
+                        mem.remote_memory_id = reply.get("id")
+            except Exception as exc:
+                self._record_remote_err("memory_add", exc)
 
         with self._lock:
             self._conn.execute(
@@ -575,8 +790,8 @@ class LocalMekoStore:
                     memory_id, datapack_id, memory_type, content, entity_key, attribute,
                     value_repr, polarity, numeric_value, numeric_unit, authority_level,
                     promotion_state, agent_id, conversation_id, valid_from, valid_to,
-                    superseded_by, metadata_json, content_hash, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    superseded_by, metadata_json, content_hash, remote_memory_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mem.memory_id,
@@ -598,6 +813,7 @@ class LocalMekoStore:
                     mem.superseded_by,
                     json.dumps(mem.metadata),
                     mem.content_hash,
+                    mem.remote_memory_id,
                     mem.created_at,
                     mem.updated_at,
                 ),
@@ -658,10 +874,23 @@ class LocalMekoStore:
 
         dp = self.get_datapack(datapack_id)
         if self.mode == "mcp" and self.mcp_client and dp and dp.remote_datapack_id:
-            try:
-                self.mcp_client.memory_promote(dp.remote_datapack_id, [memory_id])
-            except Exception:
-                pass
+            target_remote_id = mem.remote_memory_id
+            if target_remote_id:
+                try:
+                    self.mcp_client.memory_promote(
+                        datapack_id=dp.remote_datapack_id,
+                        memory_ids=[target_remote_id],
+                        agent_id=mem.agent_id,
+                        conversation_id=mem.conversation_id or None,
+                    )
+                    self._record_remote_ok()
+                except Exception as exc:
+                    self._record_remote_err("memory_promote", exc)
+            else:
+                self._record_remote_err(
+                    "memory_promote",
+                    ValueError(f"Local memory {memory_id} has no remote_memory_id synced from Meko."),
+                )
 
         self._record_call(
             datapack_id=datapack_id,
@@ -726,11 +955,8 @@ class LocalMekoStore:
     ) -> Tuple[List[RetrievedMemoryHit], TokenSavingsSummary]:
         """Hybrid context_search across active memories & promoted collective KB.
 
-        Calculates exact Meko token savings:
-          - 1000 tokens per promoted knowledge_base hit
-          - 200 tokens per memory hit
-          - Baseline = max(10000, total_kb_chunks * 1000 + total_memories * 200)
-        Also tracks Context Gaps (Meko's official rule: empty or top_score < 0.75).
+        In `mcp` mode, also queries the live Meko MCP server's `context_search` and merges
+        any remote collective/memory hits not already in the local temporal overlay.
         """
         t0 = time.perf_counter()
         if as_of:
@@ -739,6 +965,7 @@ class LocalMekoStore:
             candidates = self.list_memories(datapack_id, active_only=not include_superseded)
 
         scored: List[RetrievedMemoryHit] = []
+        seen_hashes: set[str] = set()
         for mem in candidates:
             auth_bonus = {
                 AuthorityLevel.HUMAN_OVERRIDE: 0.06,
@@ -757,6 +984,7 @@ class LocalMekoStore:
             )
             if h_score >= min_score:
                 source = "knowledge_base" if mem.promotion_state == PromotionState.PROMOTED else "memory"
+                seen_hashes.add(mem.content_hash)
                 scored.append(
                     RetrievedMemoryHit(
                         memory_id=mem.memory_id,
@@ -773,6 +1001,57 @@ class LocalMekoStore:
                         attribute=mem.attribute,
                     )
                 )
+
+        # In live `mcp` mode, query remote Meko `context_search` and merge any remote-only hits
+        dp = self.get_datapack(datapack_id)
+        if not as_of and self.mode == "mcp" and self.mcp_client and dp and dp.remote_datapack_id:
+            try:
+                remote_res = self.mcp_client.context_search(
+                    datapack_id=dp.remote_datapack_id,
+                    query=query,
+                    agent_id=agent_id,
+                    conversation_id=conversation_id or None,
+                    limit=limit,
+                )
+                self._record_remote_ok()
+                results_obj = remote_res.get("results", {}) if isinstance(remote_res, dict) else {}
+                for bucket_name, source_label in (("memory", "memory"), ("knowledge_base", "knowledge_base")):
+                    items = results_obj.get(bucket_name) or []
+                    if not isinstance(items, list):
+                        continue
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        txt = item.get("memory") or item.get("chunk_text") or item.get("text") or ""
+                        if not txt:
+                            continue
+                        h = content_sha256(txt)
+                        if h in seen_hashes:
+                            continue
+                        seen_hashes.add(h)
+                        r_score = float(item.get("score") or (1.0 - float(item.get("distance", 0.4))))
+                        scored.append(
+                            RetrievedMemoryHit(
+                                memory_id=str(item.get("id") or uuid.uuid4()),
+                                content=txt,
+                                memory_type=MemoryType.SEMANTIC,
+                                authority_level=(
+                                    AuthorityLevel.VERIFIED_PROMOTED
+                                    if source_label == "knowledge_base"
+                                    else AuthorityLevel.AGENT_LEARNING
+                                ),
+                                promotion_state=(
+                                    PromotionState.PROMOTED
+                                    if source_label == "knowledge_base"
+                                    else PromotionState.LEARNING
+                                ),
+                                score=round(max(0.0, min(1.0, r_score)), 4),
+                                raw_similarity_score=round(float(item.get("raw_similarity_score") or r_score), 4),
+                                source=source_label,
+                            )
+                        )
+            except Exception as exc:
+                self._record_remote_err("context_search", exc)
 
         scored.sort(key=lambda h: (h.score, h.raw_similarity_score), reverse=True)
         top_hits = scored[:limit]
@@ -794,7 +1073,6 @@ class LocalMekoStore:
             saved_pct=saved_pct,
         )
 
-        # Match quality bands (Meko official: >=0.75 high, >=0.5 mid, <0.5 low)
         high_n = sum(1 for h in top_hits if h.score >= 0.75)
         mid_n = sum(1 for h in top_hits if 0.5 <= h.score < 0.75)
         low_n = sum(1 for h in top_hits if h.score < 0.5)
@@ -824,7 +1102,6 @@ class LocalMekoStore:
             ],
         )
 
-        # Context Gaps tracking (only on live searches, not historical time-travel replays)
         if not as_of and agent_id != "meko_web_ui":
             top_score = top_hits[0].score if top_hits else 0.0
             if not top_hits:
@@ -856,6 +1133,7 @@ class LocalMekoStore:
             superseded_by=row["superseded_by"],
             metadata=json.loads(row["metadata_json"] or "{}"),
             content_hash=row["content_hash"],
+            remote_memory_id=row["remote_memory_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -868,23 +1146,48 @@ class LocalMekoStore:
         title: str,
         conversation_id: Optional[str] = None,
     ) -> str:
-        cid = conversation_id or str(uuid.uuid4())
+        cid = to_meko_conv_id(conversation_id) if conversation_id else uuid.uuid4().hex
         with self._lock:
             row = self._conn.execute(
-                "SELECT conversation_id FROM conversations WHERE conversation_id = ?", (cid,)
+                "SELECT conversation_id, remote_conversation_id FROM conversations WHERE conversation_id = ?", (cid,)
             ).fetchone()
             if row:
                 return cid
+
+            remote_cid: Optional[str] = None
+            dp = self.get_datapack(datapack_id)
+            if self.mode == "mcp" and self.mcp_client and dp and dp.remote_datapack_id:
+                try:
+                    created = self.mcp_client.conversation_create(
+                        datapack_id=dp.remote_datapack_id,
+                        agent_id=agent_id,
+                        title=title,
+                        session_id=cid,
+                    )
+                    self._record_remote_ok()
+                    if isinstance(created, dict):
+                        remote_cid = created.get("id") or created.get("conversation_id")
+                except Exception as exc:
+                    self._record_remote_err("conversation_create", exc)
+
             now = iso_now()
             self._conn.execute(
                 """
-                INSERT INTO conversations (conversation_id, datapack_id, agent_id, title, metadata_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, '{}', ?, ?)
+                INSERT INTO conversations (
+                    conversation_id, datapack_id, agent_id, title, remote_conversation_id, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, '{}', ?, ?)
                 """,
-                (cid, datapack_id, agent_id, title, now, now),
+                (cid, datapack_id, agent_id, title, remote_cid, now, now),
             )
             self._conn.commit()
         return cid
+
+    def _get_remote_conversation_id(self, conversation_id: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT remote_conversation_id FROM conversations WHERE conversation_id = ?", (conversation_id,)
+            ).fetchone()
+            return row["remote_conversation_id"] if row else None
 
     def add_conversation_turn(
         self,
@@ -894,10 +1197,12 @@ class LocalMekoStore:
         input_text: str,
         output_text: str,
         reasoning: str = "",
-        plan: str = "",
+        plan: Optional[List[str]] = None,
     ) -> str:
         msg_id = str(uuid.uuid4())
         now = iso_now()
+        plan_list = list(plan) if isinstance(plan, list) else ([plan] if plan else [])
+        plan_str = "\n".join(plan_list)
         with self._lock:
             self._conn.execute(
                 """
@@ -905,7 +1210,7 @@ class LocalMekoStore:
                     message_id, conversation_id, datapack_id, agent_id, input_text, output_text, reasoning, plan, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (msg_id, conversation_id, datapack_id, agent_id, input_text, output_text, reasoning, plan, now),
+                (msg_id, conversation_id, datapack_id, agent_id, input_text, output_text, reasoning, plan_str, now),
             )
             self._conn.execute(
                 "UPDATE conversations SET updated_at = ? WHERE conversation_id = ?", (now, conversation_id)
@@ -914,18 +1219,26 @@ class LocalMekoStore:
 
         dp = self.get_datapack(datapack_id)
         if self.mode == "mcp" and self.mcp_client and dp and dp.remote_datapack_id:
-            try:
-                self.mcp_client.conversation_add_message(
-                    datapack_id=dp.remote_datapack_id,
-                    conversation_id=conversation_id,
-                    agent_id=agent_id,
-                    input_text=input_text,
-                    output_text=output_text,
-                    reasoning=reasoning,
-                    plan=plan,
+            remote_cid = self._get_remote_conversation_id(conversation_id)
+            if remote_cid:
+                try:
+                    self.mcp_client.conversation_add_message(
+                        datapack_id=dp.remote_datapack_id,
+                        conversation_id=remote_cid,
+                        agent_id=agent_id,
+                        input_text=input_text,
+                        output_text=output_text,
+                        reasoning=reasoning,
+                        plan=plan_list,
+                    )
+                    self._record_remote_ok()
+                except Exception as exc:
+                    self._record_remote_err("conversation_add_message", exc)
+            else:
+                self._record_remote_err(
+                    "conversation_add_message",
+                    ValueError(f"Conversation {conversation_id} has no remote_conversation_id."),
                 )
-            except Exception:
-                pass
         return msg_id
 
     # ---------- Decision Traces ----------
@@ -1182,10 +1495,11 @@ class LocalMekoStore:
                     filename=filename,
                     content_bytes=raw,
                     agent_id=agent_id,
-                    conversation_id=conversation_id or "mekotrace-session",
+                    conversation_id=conversation_id or None,
                 )
-            except Exception:
-                pass
+                self._record_remote_ok()
+            except Exception as exc:
+                self._record_remote_err("artifact_put", exc)
 
         return {
             "artifact_id": art_id,
@@ -1321,7 +1635,7 @@ class LocalMekoStore:
             ]
 
     def get_datapack_metrics(self, datapack_id: str) -> Dict[str, Any]:
-        """Mirror Meko's official `datapack_metrics` + MekoTrace governance KPIs."""
+        """Mirror Meko's official `datapack_metrics` + MekoTrace governance KPIs + remote sync telemetry."""
         with self._lock:
             mem_rows = self._conn.execute(
                 "SELECT promotion_state, valid_to, memory_type FROM memories WHERE datapack_id = ?",
@@ -1384,6 +1698,7 @@ class LocalMekoStore:
             return {
                 "datapack_id": datapack_id,
                 "backend_mode": self.mode,
+                "mcp_sync": self.get_sync_telemetry(),
                 "memories": {
                     "total": len(mem_rows),
                     "active": active_memories,
@@ -1418,16 +1733,20 @@ class LocalMekoStore:
 
 
 def create_store_from_env(db_path_override: Optional[str] = None) -> LocalMekoStore:
-    """Factory creating the configured MekoTrace store (local, mcp, or yugabyte)."""
+    """Factory creating the configured MekoTrace store (`local` or `mcp`). Raises ValueError on unsupported modes."""
     mode = os.getenv("MEKO_MODE", "local").strip().lower()
-    db_path = db_path_override or os.getenv("MEKO_LOCAL_DB", "./data/mekotrace.db")
+    if mode not in SUPPORTED_MODES:
+        raise ValueError(
+            f"Unsupported MEKO_MODE='{mode}'. Supported runtime modes: 'local' (embedded SQLite Meko mirror) "
+            "or 'mcp' (live YugabyteDB Meko Cloud / local `meko` MCP server). "
+            "For distributed YugabyteDB YSQL deployment, apply schema/yugabytedb_schema.sql."
+        )
 
+    db_path = db_path_override or os.getenv("MEKO_LOCAL_DB", "./data/mekotrace.db")
     if mode == "mcp":
         mcp_url = os.getenv("MEKO_MCP_URL", "https://mcp.mekodata.ai/mcp")
         api_key = os.getenv("MEKO_API_KEY", "")
         mcp_client = MekoMCPProtocolClient(mcp_url=mcp_url, api_key=api_key)
         return LocalMekoStore(db_path=db_path, mode="mcp", mcp_client=mcp_client)
 
-    # Note: yugabyte mode uses the exact schema in schema/yugabytedb_schema.sql;
-    # if MEKO_DATABASE_URL is not reachable or psycopg isn't installed, gracefully report or fall back.
-    return LocalMekoStore(db_path=db_path, mode=mode if mode in ("local", "yugabyte") else "local")
+    return LocalMekoStore(db_path=db_path, mode="local")

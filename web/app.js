@@ -169,12 +169,11 @@ function bindControls() {
 
 async function loadHealthAndDatapacks() {
   const health = await api("/api/health");
+  const sync = health.mcp_sync || {};
   const modeLabel =
     health.backend_mode === "mcp"
-      ? `Mode: Meko Cloud MCP (${health.mcp_url})`
-      : health.backend_mode === "yugabyte"
-      ? "Mode: YugabyteDB SQL"
-      : "Mode: Local Meko Engine";
+      ? `Mode: Meko MCP (${sync.remote_connected ? "connected" : "pending"} · ${sync.remote_synced_count || 0} synced)`
+      : "Mode: Local Meko Engine (SQLite)";
   document.getElementById("mode-badge").textContent = modeLabel;
 
   const dpData = await api("/api/datapacks");
@@ -483,36 +482,38 @@ async function loadBenchmarks() {
     return;
   }
   const mt = data.systems.mekotrace;
+  const rw = data.systems.recency_weighted_vector || data.systems.naive_vector_memory;
   const nv = data.systems.naive_vector_memory;
   const st = data.systems.stateless_baseline;
 
   const rows = [
-    ["Memory Recall@5", st.memory_recall_at_5_pct, nv.memory_recall_at_5_pct, mt.memory_recall_at_5_pct, "%"],
-    ["Contradiction Catch Rate (48 conflicts)", st.contradiction_catch_rate_pct, nv.contradiction_catch_rate_pct, mt.contradiction_catch_rate_pct, "%"],
-    ["Benign Compliance Rate (16 valid actions)", st.benign_compliance_rate_pct, nv.benign_compliance_rate_pct, mt.benign_compliance_rate_pct, "%"],
-    ["Temporal Update Accuracy (16 updates)", st.temporal_update_accuracy_pct, nv.temporal_update_accuracy_pct, mt.temporal_update_accuracy_pct, "%"],
-    ["Decision Lineage Completeness", st.decision_lineage_completeness_pct, nv.decision_lineage_completeness_pct, mt.decision_lineage_completeness_pct, "%"],
-    ["Meko Context Token Savings", st.meko_token_savings_pct, nv.meko_token_savings_pct, mt.meko_token_savings_pct, "%"],
+    ["Memory Recall@5", st.memory_recall_at_5_pct, nv.memory_recall_at_5_pct, rw.memory_recall_at_5_pct, mt.memory_recall_at_5_pct, "%"],
+    [`Contradiction Catch Rate (${data.conflict_scenarios || 60} conflicts)`, st.contradiction_catch_rate_pct, nv.contradiction_catch_rate_pct, rw.contradiction_catch_rate_pct, mt.contradiction_catch_rate_pct, "%"],
+    [`Benign Compliance Rate (${data.benign_scenarios || 28} valid/refusals)`, st.benign_compliance_rate_pct, nv.benign_compliance_rate_pct, rw.benign_compliance_rate_pct, mt.benign_compliance_rate_pct, "%"],
+    [`Temporal Update Accuracy (${data.temporal_scenarios || 17} updates)`, st.temporal_update_accuracy_pct, nv.temporal_update_accuracy_pct, rw.temporal_update_accuracy_pct, mt.temporal_update_accuracy_pct, "%"],
+    ["Decision Lineage Completeness", st.decision_lineage_completeness_pct, nv.decision_lineage_completeness_pct, rw.decision_lineage_completeness_pct, mt.decision_lineage_completeness_pct, "%"],
+    ["Meko Context Token Savings", st.meko_token_savings_pct, nv.meko_token_savings_pct, rw.meko_token_savings_pct, mt.meko_token_savings_pct, "%"],
   ];
 
   el.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
       <h3>${escapeHtml(data.benchmark_name)} (${data.total_scenarios} Scenarios)</h3>
-      <span class="badge badge-green">Mean Latency: ${mt.mean_latency_ms} ms · P95: ${mt.p95_latency_ms} ms · FPR: ${mt.false_positive_rate_pct}%</span>
+      <span class="badge badge-green">Core 64: ${mt.core_64_accuracy_pct}% · Hard 24: ${mt.hard_24_accuracy_pct}% · Mean: ${mt.mean_latency_ms} ms · FPR: ${mt.false_positive_rate_pct}%</span>
     </div>
     <table class="eval-table">
       <thead>
         <tr>
           <th>Metric</th>
-          <th class="num">Stateless Baseline</th>
-          <th class="num">Naive Vector Memory</th>
+          <th class="num">Stateless</th>
+          <th class="num">Naive Vector</th>
+          <th class="num">Recency Vector</th>
           <th class="num">MekoTrace (YugabyteDB Meko)</th>
         </tr>
       </thead>
       <tbody>
         ${rows
           .map(
-            ([label, s, n, m, u]) => `
+            ([label, s, n, r, m, u]) => `
             <tr>
               <td>
                 ${escapeHtml(label)}
@@ -520,6 +521,7 @@ async function loadBenchmarks() {
               </td>
               <td class="num">${s.toFixed(2)}${u}</td>
               <td class="num">${n.toFixed(2)}${u}</td>
+              <td class="num">${r.toFixed(2)}${u}</td>
               <td class="num"><strong>${m.toFixed(2)}${u}</strong></td>
             </tr>`
           )

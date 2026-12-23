@@ -1,4 +1,4 @@
-"""MekoTrace FastAPI Server — REST API + Interactive Workbench UI."""
+"""MekoTrace FastAPI Server — REST API, Native JSON-RPC 2.0 /mcp Server & Interactive Workbench UI."""
 
 from __future__ import annotations
 
@@ -7,14 +7,14 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from mekotrace.engine import MekoTraceEngine
-from mekotrace.meko_client import LocalMekoStore, create_store_from_env
+from mekotrace.meko_client import MCP_PROTOCOL_VERSION, LocalMekoStore, create_store_from_env
 from mekotrace.models import (
     AuthorityLevel,
     ContradictionStatus,
@@ -78,6 +78,59 @@ class ResolveContradictionRequest(BaseModel):
     action: str = "human_override"  # "human_override" | "dismiss" | "accept_incoming"
 
 
+MEKOTRACE_MCP_TOOLS = [
+    {
+        "name": "mekotrace_commit_memory",
+        "description": "Commit a typed temporal memory into YugabyteDB Meko through the MekoTrace Contradiction Firewall.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string", "description": "Memory or policy text."},
+                "memory_type": {"type": "string", "enum": ["episodic", "semantic", "procedural", "policy"]},
+                "authority_level": {
+                    "type": "string",
+                    "enum": ["agent_learning", "verified_promoted", "compliance_policy", "human_override"],
+                },
+                "agent_id": {"type": "string"},
+                "datapack_id": {"type": "string"},
+                "valid_from": {"type": "string"},
+                "auto_promote": {"type": "boolean"},
+            },
+            "required": ["content"],
+        },
+    },
+    {
+        "name": "mekotrace_check_decision",
+        "description": "Evaluate a proposed agent action against active Meko memories via the Contradiction Firewall and record an immutable DecisionTrace.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string"},
+                "action_type": {"type": "string"},
+                "trigger_context": {"type": "string"},
+                "proposed_action": {"type": "string"},
+                "parent_trace_id": {"type": "string"},
+                "datapack_id": {"type": "string"},
+                "decision_timestamp": {"type": "string"},
+            },
+            "required": ["trigger_context", "proposed_action"],
+        },
+    },
+    {
+        "name": "mekotrace_replay_decision",
+        "description": "Replay a past DecisionTrace against active Meko memory state at a target ISO-8601 timestamp (counterfactual time-travel).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "trace_id": {"type": "string"},
+                "as_of": {"type": "string", "description": "Optional ISO-8601 timestamp; defaults to live state."},
+            },
+            "required": ["trace_id"],
+        },
+    },
+]
+
+
 def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
     app = FastAPI(
         title="MekoTrace — Auditable Multi-Agent Decision Memory & Contradiction Firewall",
@@ -95,6 +148,122 @@ def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
     state_engine = engine or MekoTraceEngine(store=create_store_from_env())
     app.state.engine = state_engine
 
+    # ---------- Native MekoTrace MCP Server Endpoint (JSON-RPC 2.0 Streamable HTTP) ----------
+    @app.post("/mcp")
+    async def mekotrace_mcp_endpoint(request: Request) -> JSONResponse:
+        """Expose MekoTrace firewall tools over Streamable HTTP MCP so Claude Code / Cursor / Codex can call them directly."""
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+            )
+
+        req_id = body.get("id")
+        method = body.get("method", "")
+        params = body.get("params") or {}
+
+        if method == "initialize":
+            return JSONResponse(
+                content={
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "MekoTrace", "version": "1.0.0"},
+                    },
+                },
+                headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
+            )
+
+        if method == "notifications/initialized":
+            return JSONResponse(status_code=202, content={})
+
+        if method == "ping":
+            return JSONResponse(content={"jsonrpc": "2.0", "id": req_id, "result": {}})
+
+        if method == "tools/list":
+            return JSONResponse(
+                content={"jsonrpc": "2.0", "id": req_id, "result": {"tools": MEKOTRACE_MCP_TOOLS}}
+            )
+
+        if method == "tools/call":
+            tool_name = params.get("name")
+            args = params.get("arguments") or {}
+            eng: MekoTraceEngine = app.state.engine
+
+            try:
+                if tool_name == "mekotrace_commit_memory":
+                    res = eng.commit_memory(
+                        content=args["content"],
+                        memory_type=MemoryType(args.get("memory_type", "semantic")),
+                        authority_level=AuthorityLevel(args.get("authority_level", "agent_learning")),
+                        agent_id=args.get("agent_id", "mcp-client-agent"),
+                        datapack_id=args.get("datapack_id"),
+                        valid_from=args.get("valid_from"),
+                        auto_promote=bool(args.get("auto_promote", False)),
+                    )
+                    payload = res.model_dump()
+                elif tool_name == "mekotrace_check_decision":
+                    tr = eng.record_decision(
+                        agent_id=args.get("agent_id", "mcp-client-agent"),
+                        action_type=args.get("action_type", "mcp_action"),
+                        trigger_context=args["trigger_context"],
+                        proposed_action=args["proposed_action"],
+                        parent_trace_id=args.get("parent_trace_id"),
+                        datapack_id=args.get("datapack_id"),
+                        decision_timestamp=args.get("decision_timestamp"),
+                    )
+                    payload = tr.model_dump()
+                elif tool_name == "mekotrace_replay_decision":
+                    rep = eng.replay_decision(
+                        trace_id=args["trace_id"],
+                        as_of=args.get("as_of"),
+                    )
+                    payload = rep.model_dump()
+                else:
+                    return JSONResponse(
+                        content={
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
+                        }
+                    )
+
+                serialized = json.dumps(payload, sort_keys=True)
+                return JSONResponse(
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": serialized}],
+                            "structuredContent": {"result": payload},
+                            "isError": False,
+                        },
+                    }
+                )
+            except Exception as exc:
+                return JSONResponse(
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps({"error": str(exc)})}],
+                            "isError": True,
+                        },
+                    }
+                )
+
+        return JSONResponse(
+            content={
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        )
+
     # ---------- Health & Config ----------
     @app.get("/api/health")
     def health() -> Dict[str, Any]:
@@ -104,6 +273,8 @@ def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
             "service": "MekoTrace",
             "backend_mode": eng.store.mode,
             "mcp_url": os.getenv("MEKO_MCP_URL", "https://mcp.mekodata.ai/mcp") if eng.store.mode == "mcp" else None,
+            "mcp_sync": eng.store.get_sync_telemetry(),
+            "mcp_endpoint": "/mcp",
             "default_datapack_id": eng.default_datapack.datapack_id,
             "default_datapack_name": eng.default_datapack.datapack_name,
             "datapacks_count": len(eng.list_datapacks()),
@@ -265,10 +436,10 @@ def create_app(engine: Optional[MekoTraceEngine] = None) -> FastAPI:
 
     @app.post("/api/reset")
     def reset_demo_workspace() -> Dict[str, Any]:
-        """Create a fresh clean in-memory/local workspace datapack for live demos."""
+        """Reset active datapack state cleanly for interactive demos."""
         eng: MekoTraceEngine = app.state.engine
         if eng.store.db_path == ":memory:":
-            fresh_store = LocalMekoStore(db_path=":memory:", mode=eng.store.mode)
+            fresh_store = LocalMekoStore(db_path=":memory:", mode=eng.store.mode, mcp_client=eng.store.mcp_client)
             app.state.engine = MekoTraceEngine(store=fresh_store)
         else:
             dp_id = eng.default_datapack.datapack_id

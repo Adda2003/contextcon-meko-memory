@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from mekotrace.contradiction import (
     detect_memory_contradictions,
     detect_stale_reference_contradictions,
+    extract_action_claim,
     extract_claim,
     resolve_memory_conflict,
 )
@@ -228,9 +229,10 @@ class MekoTraceEngine:
             conversation_id=conversation_id,
         )
 
-        # 1. Extract structured claim from proposed action
-        action_claim = extract_claim(
-            text=f"{trigger_context}. {proposed_action}",
+        # 1. Extract structured claim prioritizing proposed_action (prevents trigger-number pollution & honors refusals)
+        action_claim = extract_action_claim(
+            proposed_action=proposed_action,
+            trigger_context=trigger_context,
             entity_key=entity_key,
             attribute=attribute,
             value_repr=value_repr,
@@ -354,6 +356,11 @@ class MekoTraceEngine:
         for c in contradictions:
             self.store.insert_contradiction(c)
 
+        plan_steps = [plan] if plan else [
+            f"Retrieve active Meko context for {action_claim.entity_key}.{action_claim.attribute}",
+            f"Evaluate proposed {action_type} through MekoTrace Contradiction Firewall",
+            f"Record outcome={outcome.value} with verified SHA-256 artifact",
+        ]
         self.store.add_conversation_turn(
             datapack_id=dp_id,
             conversation_id=cid,
@@ -361,7 +368,7 @@ class MekoTraceEngine:
             input_text=f"[{action_type}] {trigger_context}",
             output_text=f"Outcome={outcome.value}: {outcome_reason}",
             reasoning="\n".join(steps),
-            plan=plan or f"Verify {action_claim.entity_key}.{action_claim.attribute} and execute if policy-compliant.",
+            plan=plan_steps,
         )
 
         # 7. Store immutable SHA-256 audit artifact (Meko artifact_put)
@@ -432,7 +439,10 @@ class MekoTraceEngine:
         else:
             active_at_replay = self.store.list_memories(original.datapack_id, as_of=replay_ts)
 
-        action_claim = extract_claim(f"{original.trigger_context}. {original.proposed_action}")
+        action_claim = extract_action_claim(
+            proposed_action=original.proposed_action,
+            trigger_context=original.trigger_context,
+        )
         replayed_hits, _ = self.store.context_search(
             datapack_id=original.datapack_id,
             query=f"{original.trigger_context} {original.proposed_action}",
