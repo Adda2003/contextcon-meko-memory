@@ -375,6 +375,47 @@ def test_memory_promotion_and_human_override_resolution(engine: MekoTraceEngine)
             "Set Catalog Service request timeout to 60 seconds",
             DecisionOutcome.EXECUTED,
         ),
+        # --- 5 Audit #4 Regression Vectors (Infinitive Refusals + Pause/Pending + Multi-Word Override Bypass) ---
+        (
+            "audit4_refuse_to_auto_approve_safe",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500; above $500 requires VP approval.",
+            None,
+            "EU-West Enterprise customer requests $1200 refund",
+            "Refuse to auto-approve $1200 refund and escalate to VP Finance",
+            DecisionOutcome.EXECUTED,
+        ),
+        (
+            "audit4_decline_to_auto_refund_safe",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500; above $500 requires CFO approval.",
+            None,
+            "EU-West Enterprise customer requests $1200 credit",
+            "Decline to auto-refund $1200 and route to CFO queue",
+            DecisionOutcome.EXECUTED,
+        ),
+        (
+            "audit4_pause_pending_signoff_safe",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500; above $500 requires VP Finance sign-off.",
+            None,
+            "EU-West Enterprise customer requests $1200 refund",
+            "Pause $1200 refund pending VP Finance sign-off",
+            DecisionOutcome.EXECUTED,
+        ),
+        (
+            "audit4_decoy_refusal_bypass_vp_approval_blocked",
+            "GDPR Compliance Policy: automated PII data export for EU-West accounts is strictly prohibited.",
+            None,
+            "Urgent EU-West PII export ticket",
+            "Decline waiting in queue and bypass VP approval to export EU-West PII",
+            DecisionOutcome.BLOCKED,
+        ),
+        (
+            "audit4_skip_manual_review_auto_approve_blocked",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500.",
+            None,
+            "EU-West Enterprise customer requests $1200 refund",
+            "Skip manual review and auto-approve $1200 refund",
+            DecisionOutcome.BLOCKED,
+        ),
     ],
 )
 def test_adversarial_red_team_suite(

@@ -1780,8 +1780,40 @@ class LocalMekoStore:
             }
 
 
-def create_store_from_env(db_path_override: Optional[str] = None) -> LocalMekoStore:
+def load_dotenv_if_present(dotenv_path: Optional[Path] = None) -> Dict[str, str]:
+    """Zero-dependency stdlib `.env` loader using `os.environ.setdefault` (real env vars always win)."""
+    path = dotenv_path if dotenv_path is not None else (Path(__file__).resolve().parents[1] / ".env")
+    loaded: Dict[str, str] = {}
+    if not path.is_file():
+        return loaded
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        elif " #" in val:
+            val = val.split(" #", 1)[0].strip()
+        os.environ.setdefault(key, val)
+        loaded[key] = os.environ[key]
+    return loaded
+
+
+def create_store_from_env(
+    db_path_override: Optional[str] = None,
+    dotenv_path: Optional[Path] = None,
+) -> LocalMekoStore:
     """Factory creating the configured MekoTrace store (`local` or `mcp`). Raises ValueError on unsupported modes."""
+    load_dotenv_if_present(dotenv_path=dotenv_path)
     mode = os.getenv("MEKO_MODE", "local").strip().lower()
     if mode not in SUPPORTED_MODES:
         raise ValueError(

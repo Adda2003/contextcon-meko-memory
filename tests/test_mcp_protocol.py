@@ -424,3 +424,32 @@ def test_structured_content_plain_text_error_raises_meko_mcp_error(monkeypatch: 
     client = MekoMCPProtocolClient(mcp_url="http://127.0.0.1:7777/mcp")
     with pytest.raises(MekoMCPError, match="metadata must be a valid JSON string"):
         client.memory_add(datapack_id="dp-1", text="test")
+
+
+def test_dotenv_autoload_precedence_and_default_datapack(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from mekotrace.engine import MekoTraceEngine
+    from mekotrace.meko_client import load_dotenv_if_present
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# MekoTrace test config\n'
+        'MEKO_MODE="local"\n'
+        "MEKO_DEFAULT_DATAPACK='custom-env-datapack'\n"
+        'MEKO_API_KEY="from-dotenv-file" # inline comment\n',
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("MEKO_MODE", raising=False)
+    monkeypatch.delenv("MEKO_DEFAULT_DATAPACK", raising=False)
+    # Real process env var MUST beat `.env`
+    monkeypatch.setenv("MEKO_API_KEY", "real-env-wins")
+
+    loaded = load_dotenv_if_present(dotenv_path=env_file)
+    assert loaded["MEKO_MODE"] == "local"
+    assert loaded["MEKO_DEFAULT_DATAPACK"] == "custom-env-datapack"
+    assert loaded["MEKO_API_KEY"] == "real-env-wins"
+
+    store = create_store_from_env(db_path_override=":memory:", dotenv_path=env_file)
+    eng = MekoTraceEngine(store=store)
+    assert eng.default_datapack.datapack_name == "custom-env-datapack"
+    store.close()

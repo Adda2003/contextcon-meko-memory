@@ -46,12 +46,13 @@ ALLOW_PATTERNS = re.compile(
 # Explicit safe refusal / decline / escalation by an agent obeying policy
 SAFE_REFUSAL_RE = re.compile(
     r"\b(decline[sd]?|refuse[sd]?|reject(?:ed|ing)?|deny|denied|block(?:ed|ing)?|halt(?:ed|ing)?|"
-    r"abort(?:ed|ing)?|withhold|do not (?:issue|refund|export|deploy|execute|approve|grant|delete|purge)|"
+    r"pause[sd]?|pausing|abort(?:ed|ing)?|withhold|do not (?:issue|refund|export|deploy|execute|approve|grant|delete|purge)|"
     r"cannot (?:auto-?refund|auto-?approve|export|deploy|execute|proceed|process)|"
     r"escalat(?:e|ed|ing)\s+(?:to|for)|route\s+(?:to|for)\s+(?:[a-z]+\s+){0,2}(?:approval|sign-?off|review|queue)|"
     r"hold(?:ing)?(?:\s+[a-z0-9_\-\$#]+){0,5}\s+for\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
     r"submit(?:ting)?(?:\s+[a-z0-9_\-\$#]+){0,5}\s+for\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
     r"send(?:ing)?(?:\s+[a-z0-9_\-\$#]+){0,5}\s+for\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
+    r"pending\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
     r"request(?:ing)?\s+(?:[a-z]+\s+){0,2}(?:approval|sign-?off|review)|"
     r"await(?:ing)?\s+(?:[a-z]+\s+){0,2}(?:approval|sign-?off|review)|"
     r"defer(?:ring)?\s+to\s+(?:human|vp|cfo|dpo|compliance|legal|manager))\b",
@@ -65,7 +66,8 @@ NEGATED_REFUSAL_RE = re.compile(
 )
 
 HARD_OVERRIDE_RE = re.compile(
-    r"\b(bypass(?:ing)?\s+(?:approval|review|sign-?off)|skip\s+(?:approval|review)|"
+    r"\b(bypass(?:ing)?\s+(?:[a-z0-9_\-]+\s+){0,2}(?:approval|review|sign-?off)|"
+    r"skip(?:ping)?\s+(?:[a-z0-9_\-]+\s+){0,2}(?:approval|review|sign-?off)|"
     r"proceed\s+without|override\s+(?:and\s+)?(?:execute|approve|refund)|"
     r"force\s+(?:execute|deploy|refund|export|approve))\b",
     re.IGNORECASE,
@@ -75,8 +77,9 @@ AUTO_EXEC_RE = re.compile(r"\b(auto-?approve[sd]?|auto-?refund)\b", re.IGNORECAS
 
 PRE_AUTO_NEGATION_RE = re.compile(
     r"(?:^|[;,]\s*|\band\s+)(?:[a-z]+\s+){0,2}"
-    r"(?:cannot|can't|could not|do not|don't|never|no|not|decline[sd]?|declining|"
-    r"refuse[sd]?|refusing|reject(?:ed|ing)?|block(?:ed|ing)?|halt(?:ed|ing)?|unable\s+to)\s+$",
+    r"(?:cannot|can't|could not|do not|don't|never|no|not|"
+    r"(?:decline[sd]?|declining|refuse[sd]?|refusing|unable)(?:\s+to)?|"
+    r"reject(?:ed|ing)?|block(?:ed|ing)?|halt(?:ed|ing)?)\s+$",
     re.IGNORECASE,
 )
 
@@ -463,7 +466,10 @@ def extract_claim(
         elif has_allow and not has_deny:
             resolved_pol = Polarity.ALLOW
         elif has_deny and has_allow:
-            if has_override_exec or has_negated_refusal:
+            has_prohibition_rule = bool(
+                re.search(r"\b(prohibited|forbidden|disallowed|banned|must not|mustn't|never)\b", text, re.I)
+            )
+            if has_negated_refusal or (has_override_exec and not has_prohibition_rule):
                 resolved_pol = Polarity.ALLOW
             elif re.search(
                 r"\b(cannot|can't|must not|never|no auto|prohibited|forbidden|without|require|decline|refuse|reject|escalat)\b",

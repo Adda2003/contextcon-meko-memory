@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -43,11 +44,12 @@ class MekoTraceEngine:
     def __init__(
         self,
         store: Optional[LocalMekoStore] = None,
-        default_datapack_name: str = "mekotrace-enterprise-ops",
+        default_datapack_name: Optional[str] = None,
     ) -> None:
         self.store = store or create_store_from_env()
+        resolved_dp_name = default_datapack_name or os.getenv("MEKO_DEFAULT_DATAPACK") or "mekotrace-enterprise-ops"
         self.default_datapack = self.store.ensure_datapack(
-            name=default_datapack_name,
+            name=resolved_dp_name,
             description="Primary MekoTrace multi-agent decision memory and contradiction firewall datapack.",
         )
 
