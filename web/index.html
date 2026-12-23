@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MekoTrace — Multi-Agent Decision Memory & Contradiction Firewall</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">MT</div>
+      <div>
+        <h1>MekoTrace</h1>
+        <p class="subtitle">Auditable Multi-Agent Decision Memory &amp; Contradiction Firewall on YugabyteDB Meko</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <span id="mode-badge" class="badge badge-cyan">Mode: Local Meko Engine</span>
+      <select id="datapack-select" class="select-input" title="Active Meko Datapack"></select>
+      <button id="btn-refresh" class="btn btn-secondary">Refresh</button>
+      <button id="btn-reset" class="btn btn-danger-outline">Reset Demo</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Live KPI Strip -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Active / Promoted Memories</span>
+        <strong id="kpi-memories" class="kpi-value">0 / 0</strong>
+        <span id="kpi-superseded" class="kpi-sub">0 superseded versions</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Decision Traces</span>
+        <strong id="kpi-traces" class="kpi-value">0</strong>
+        <span id="kpi-blocked" class="kpi-sub">0 blocked · 0 executed</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Contradiction Firewall</span>
+        <strong id="kpi-contradictions" class="kpi-value">0</strong>
+        <span id="kpi-open-contra" class="kpi-sub">0 open alerts</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Meko Token Savings</span>
+        <strong id="kpi-savings" class="kpi-value">0%</strong>
+        <span id="kpi-searches" class="kpi-sub">0 context_search calls</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Avg Decision Latency</span>
+        <strong id="kpi-latency" class="kpi-value">0 ms</strong>
+        <span id="kpi-artifacts" class="kpi-sub">0 SHA-256 artifacts</span>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="scenarios">Scenario Runner &amp; Sandbox</button>
+      <button class="tab-btn" data-tab="memories">Memory Timeline &amp; Time-Travel</button>
+      <button class="tab-btn" data-tab="traces">Decision Trace Lineage</button>
+      <button class="tab-btn" data-tab="contradictions">Contradiction Firewall</button>
+      <button class="tab-btn" data-tab="benchmarks">Verified Eval Benchmarks</button>
+    </nav>
+
+    <!-- TAB 1: Scenarios & Live Sandbox -->
+    <section id="tab-scenarios" class="tab-panel active">
+      <div class="section-head">
+        <h2>One-Click Enterprise Multi-Agent Scenarios</h2>
+        <p>Run realistic multi-session FinOps, SRE, Compliance, and Release workflows to inspect temporal superseding, active contradiction blocking, and counterfactual replay.</p>
+      </div>
+      <div id="scenario-cards" class="card-grid"></div>
+      <div id="scenario-output" class="output-banner hidden"></div>
+
+      <div class="two-col">
+        <div class="panel">
+          <h3>Commit Typed Memory to Meko Datapack</h3>
+          <form id="form-memory" class="stack-form">
+            <label>Memory Content
+              <textarea id="mem-content" rows="3" placeholder="e.g. EU-West Enterprise SLA auto-refunds are capped at $500; above $500 requires VP sign-off." required></textarea>
+            </label>
+            <div class="form-row">
+              <label>Memory Type
+                <select id="mem-type">
+                  <option value="policy">policy</option>
+                  <option value="semantic">semantic</option>
+                  <option value="procedural">procedural</option>
+                  <option value="episodic">episodic</option>
+                </select>
+              </label>
+              <label>Authority Level
+                <select id="mem-authority">
+                  <option value="compliance_policy">compliance_policy</option>
+                  <option value="human_override">human_override</option>
+                  <option value="verified_promoted">verified_promoted</option>
+                  <option value="agent_learning">agent_learning</option>
+                </select>
+              </label>
+            </div>
+            <div class="form-row">
+              <label>Agent ID
+                <input id="mem-agent" type="text" value="compliance-officer-agent" />
+              </label>
+              <label>Valid From (optional ISO-8601)
+                <input id="mem-valid-from" type="text" placeholder="Leave blank for UTC now" />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">Commit &amp; Check Firewall</button>
+          </form>
+          <div id="mem-form-result" class="mini-result hidden"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Evaluate &amp; Record Agent Decision Trace</h3>
+          <form id="form-decision" class="stack-form">
+            <div class="form-row">
+              <label>Agent ID
+                <input id="dec-agent" type="text" value="billing-agent-eu" required />
+              </label>
+              <label>Action Type
+                <input id="dec-action-type" type="text" value="issue_auto_refund" required />
+              </label>
+            </div>
+            <label>Trigger Context
+              <input id="dec-trigger" type="text" placeholder="Ticket #FIN-1402: EU-West Enterprise customer requests $1200 credit" required />
+            </label>
+            <label>Proposed Action
+              <textarea id="dec-proposed" rows="2" placeholder="Auto-refund $1200 to EU-West Enterprise customer without VP sign-off" required></textarea>
+            </label>
+            <button type="submit" class="btn btn-primary">Run Decision Through Meko Firewall</button>
+          </form>
+          <div id="dec-form-result" class="mini-result hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: Memory Timeline & Time-Travel -->
+    <section id="tab-memories" class="tab-panel">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <label class="inline-label">Filter Type:
+            <select id="filter-mem-type" class="select-input">
+              <option value="">All Types</option>
+              <option value="policy">policy</option>
+              <option value="semantic">semantic</option>
+              <option value="procedural">procedural</option>
+              <option value="episodic">episodic</option>
+            </select>
+          </label>
+          <label class="inline-checkbox">
+            <input type="checkbox" id="filter-active-only" /> Active Only
+          </label>
+        </div>
+        <div class="toolbar-group">
+          <label class="inline-label">Time-Travel Snapshot (`as_of`):
+            <input id="tt-timestamp" type="text" class="text-input" placeholder="2026-03-01T00:00:00+00:00" />
+          </label>
+          <button id="btn-time-travel" class="btn btn-secondary">Inspect As-Of</button>
+          <button id="btn-tt-clear" class="btn btn-ghost">Live State</button>
+        </div>
+      </div>
+      <div id="tt-banner" class="output-banner hidden"></div>
+      <div id="memories-list" class="list-stack"></div>
+    </section>
+
+    <!-- TAB 3: Decision Trace Lineage -->
+    <section id="tab-traces" class="tab-panel">
+      <div class="split-layout">
+        <div class="panel">
+          <h3>Immutable Decision Traces</h3>
+          <div id="traces-list" class="list-stack"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head-row">
+            <h3>Trace Lineage &amp; Counterfactual Replay</h3>
+            <div class="replay-bar">
+              <input id="replay-as-of" type="text" class="text-input small" placeholder="as_of ISO timestamp (optional)" />
+              <button id="btn-replay-trace" class="btn btn-primary small" disabled>Replay Selected</button>
+            </div>
+          </div>
+          <div id="trace-detail" class="detail-box">
+            <p class="muted">Select a decision trace on the left to inspect its parent-child lineage DAG, retrieved Meko memories, policy checks, SHA-256 artifact proof, or run a counterfactual time-travel replay.</p>
+          </div>
+          <div id="replay-output" class="output-banner hidden"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Contradiction Firewall -->
+    <section id="tab-contradictions" class="tab-panel">
+      <div class="section-head">
+        <h2>Active Contradiction &amp; Drift Firewall Ledger</h2>
+        <p>Every detected numeric threshold violation, polarity reversal, mutually exclusive state conflict, and stale temporal reference is logged with provenance and authority resolution.</p>
+      </div>
+      <div id="contradictions-list" class="list-stack"></div>
+    </section>
+
+    <!-- TAB 5: Verified Eval Benchmarks -->
+    <section id="tab-benchmarks" class="tab-panel">
+      <div class="section-head">
+        <h2>Deterministic 64-Scenario Enterprise Benchmark</h2>
+        <p>Real reproducible metrics generated locally by <code>python eval/run_memory_eval.py</code> (zero fabricated numbers, pure natural-language claim extraction, 20 enterprise distractors per scenario).</p>
+      </div>
+      <div id="benchmark-content" class="panel">
+        <p class="muted">Loading benchmark results...</p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
