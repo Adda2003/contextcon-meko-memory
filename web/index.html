@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MekoTrace — Multi-Agent Decision Memory & Contradiction Firewall</title>
+  <title>MekoTrace: Multi-Agent Decision Memory and Contradiction Firewall</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
       <div class="brand-logo">MT</div>
       <div>
         <h1>MekoTrace</h1>
-        <p class="subtitle">Auditable Multi-Agent Decision Memory &amp; Contradiction Firewall on YugabyteDB Meko</p>
+        <p class="subtitle">Temporal decision memory, contradiction firewall, and audit replay on YugabyteDB Meko</p>
       </div>
     </div>
     <div class="topbar-controls">
@@ -34,7 +34,7 @@
       <div class="kpi-card">
         <span class="kpi-label">Decision Traces</span>
         <strong id="kpi-traces" class="kpi-value">0</strong>
-        <span id="kpi-blocked" class="kpi-sub">0 blocked · 0 executed</span>
+        <span id="kpi-blocked" class="kpi-sub">0 blocked / 0 executed</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Contradiction Firewall</span>
@@ -65,8 +65,8 @@
     <!-- TAB 1: Scenarios & Live Sandbox -->
     <section id="tab-scenarios" class="tab-panel active">
       <div class="section-head">
-        <h2>One-Click Enterprise Multi-Agent Scenarios</h2>
-        <p>Run realistic multi-session FinOps, SRE, Compliance, and Release workflows to inspect temporal superseding, active contradiction blocking, and counterfactual replay.</p>
+        <h2>Enterprise Multi-Agent Scenarios</h2>
+        <p>Run multi-session FinOps, SRE, Compliance, and Release workflows to inspect temporal superseding, contradiction blocking, and counterfactual replay.</p>
       </div>
       <div id="scenario-cards" class="card-grid"></div>
       <div id="scenario-output" class="output-banner hidden"></div>
@@ -151,7 +151,7 @@
           </label>
         </div>
         <div class="toolbar-group">
-          <label class="inline-label">Time-Travel Snapshot (`as_of`):
+          <label class="inline-label">Time-Travel Snapshot (<code>as_of</code>):
             <input id="tt-timestamp" type="text" class="text-input" placeholder="2026-03-01T00:00:00+00:00" />
           </label>
           <button id="btn-time-travel" class="btn btn-secondary">Inspect As-Of</button>
@@ -178,7 +178,7 @@
             </div>
           </div>
           <div id="trace-detail" class="detail-box">
-            <p class="muted">Select a decision trace on the left to inspect its parent-child lineage DAG, retrieved Meko memories, policy checks, SHA-256 artifact proof, or run a counterfactual time-travel replay.</p>
+            <p class="muted">Select a decision trace on the left to inspect its parent-child lineage DAG, retrieved Meko memories, policy checks, and SHA-256 artifact hash, or run a counterfactual time-travel replay.</p>
           </div>
           <div id="replay-output" class="output-banner hidden"></div>
         </div>
@@ -188,8 +188,8 @@
     <!-- TAB 4: Contradiction Firewall -->
     <section id="tab-contradictions" class="tab-panel">
       <div class="section-head">
-        <h2>Active Contradiction &amp; Drift Firewall Ledger</h2>
-        <p>Every detected numeric threshold violation, polarity reversal, mutually exclusive state conflict, and stale temporal reference is logged with provenance and authority resolution.</p>
+        <h2>Contradiction &amp; Drift Firewall Ledger</h2>
+        <p>Logs numeric threshold violations, polarity reversals, mutually exclusive state conflicts, and stale temporal references with provenance and authority resolution.</p>
       </div>
       <div id="contradictions-list" class="list-stack"></div>
     </section>
@@ -197,8 +197,8 @@
     <!-- TAB 5: Verified Eval Benchmarks -->
     <section id="tab-benchmarks" class="tab-panel">
       <div class="section-head">
-        <h2>Deterministic 88-Scenario Enterprise &amp; Adversarial Stress Benchmark</h2>
-        <p>Real reproducible metrics generated locally by <code>python eval/run_memory_eval.py</code> (64 Core + 24 Hard Adversarial scenarios, pure natural-language claim extraction, 20 enterprise distractors per scenario).</p>
+        <h2>88-Scenario Enterprise &amp; Adversarial Stress Benchmark</h2>
+        <p>Deterministic local metrics from <code>python eval/run_memory_eval.py</code> (64 Core + 24 Hard Adversarial scenarios, raw natural-language claim extraction, 20 enterprise distractors per scenario).</p>
       </div>
       <div id="benchmark-content" class="panel">
         <p class="muted">Loading benchmark results...</p>
