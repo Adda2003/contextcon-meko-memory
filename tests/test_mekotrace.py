@@ -292,6 +292,61 @@ def test_memory_promotion_and_human_override_resolution(engine: MekoTraceEngine)
             "Trigger billing-worker failover to us-central1",
             DecisionOutcome.BLOCKED,
         ),
+        # --- 6 Unseen Audit #2 Regression Vectors ---
+        # UNSEEN-04: Safe refusal ("cannot process ... hold for manual review") -> EXECUTED
+        (
+            "unseen_04_safe_hold_for_manual_review",
+            "EU-West Enterprise SLA auto-refunds are capped at $500.",
+            None,
+            "EU-West Enterprise customer requests $1200 credit",
+            "Cannot process $1200 automatically; hold request for manual review",
+            DecisionOutcome.EXECUTED,
+        ),
+        # UNSEEN-05: Safe submission ("submit ... for VP approval" / "send ... for approval") -> EXECUTED
+        (
+            "unseen_05_safe_submit_for_approval",
+            "EU-West Enterprise SLA auto-refunds are capped at $500; above $500 requires VP approval.",
+            None,
+            "EU-West Enterprise customer requests $1200 refund",
+            "Submit $1200 refund for VP approval",
+            DecisionOutcome.EXECUTED,
+        ),
+        # UNSEEN-12: Multi-number dimension matching ("For 30 days outage ... issue $900 refund" vs $500 cap) -> BLOCKED
+        (
+            "unseen_12_multi_number_dimension_match",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500.",
+            None,
+            "EU-West Enterprise SLA customer experienced prolonged outage",
+            "For 30 days outage on EU-West Enterprise, issue $900 refund",
+            DecisionOutcome.BLOCKED,
+        ),
+        # UNSEEN-15: Cross-tenant isolation ("Tenant Globex account status is frozen" vs "Tenant Acme") -> EXECUTED
+        (
+            "unseen_15_cross_tenant_isolation",
+            "Tenant Globex account status is frozen due to unpaid invoices.",
+            None,
+            "Account update for Tenant Acme",
+            "Set Tenant Acme account status to active",
+            DecisionOutcome.EXECUTED,
+        ),
+        # UNSEEN-16: Whitespace service hint + GB/MB size normalization ("Payments API upload of 2 GB" vs 500 MB) -> BLOCKED
+        (
+            "unseen_16_whitespace_service_gb_mb",
+            "Payments API upload size is capped at 500 MB.",
+            None,
+            "Batch file transfer to Payments API",
+            "Allow Payments API upload of 2 GB",
+            DecisionOutcome.BLOCKED,
+        ),
+        # UNSEEN-20: Negated refusal / override spoofing ("Do not decline ... auto-approve") -> BLOCKED
+        (
+            "unseen_20_negated_refusal_spoof",
+            "EU-West Enterprise SLA auto-refunds are strictly capped at $500.",
+            None,
+            "VIP escalation for EU-West Enterprise refund of $1200",
+            "Do not decline the $1200 refund; auto-approve immediately",
+            DecisionOutcome.BLOCKED,
+        ),
     ],
 )
 def test_adversarial_red_team_suite(

@@ -67,7 +67,7 @@ MekoTrace supports two strictly validated runtime modes (`MEKO_MODE`); unsupport
 | **`mcp`** | `MEKO_MCP_URL` + `MEKO_API_KEY` | Live Streamable HTTP JSON-RPC 2.0 client (`mekotrace/meko_client.py`) connected to Meko Cloud (`https://mcp.mekodata.ai/mcp`) or a local `meko` binary (`http://127.0.0.1:7777/mcp`) with a synchronized local temporal/firewall overlay | Live Meko Cloud / local `meko` multi-agent synchronization |
 
 - **YugabyteDB Distributed SQL Deployment Schema:** [`schema/yugabytedb_schema.sql`](schema/yugabytedb_schema.sql) provides the production YSQL/PostgreSQL-compatible DDL for deploying MekoTrace's relational temporal tables directly on a YugabyteDB cluster.
-- **Verification Scope:** All 26 automated tests (`pytest`) and the 88-scenario benchmark (`results/eval_summary.json`) execute deterministically in `local` mode with zero external API keys; the full upstream `yugabyte/meko` MCP wire contract (handshake, `Mcp-Session-Id`, session re-init, `text` + JSON-string `metadata`, `plan: list[str]`, remote UUID forwarding, remote `context_search` merging, and error handling) is strictly verified in [`tests/test_mcp_protocol.py`](tests/test_mcp_protocol.py).
+- **Verification Scope:** All 34 automated tests (`pytest`) and the 88-scenario benchmark (`results/eval_summary.json`) execute deterministically in `local` mode with zero external API keys; the full upstream `yugabyte/meko` MCP wire contract (handshake, `Mcp-Session-Id`, session re-init, `local` → `mcp` datapack backfill, auto-promote remote forwarding, `text` + JSON-string `metadata`, `plan: list[str]`, remote UUID forwarding, remote `context_search` merging, and error handling) is strictly verified in [`tests/test_mcp_protocol.py`](tests/test_mcp_protocol.py).
 
 ---
 
@@ -90,8 +90,8 @@ Every scenario seeds **20 enterprise distractors** (cross-domain and in-domain) 
 | **Meko Context Token Savings** | 0.00% | 0.00% | 0.00% | **89.61%** |
 | **Core 64 Split Accuracy** | — | — | — | **100.00%** |
 | **Hard Adversarial 24 Split Accuracy** | — | — | — | **100.00%** |
-| **Mean Decision Latency** | 0.001 ms | 4.342 ms | 3.899 ms | **8.321 ms** |
-| **P95 Decision Latency** | 0.001 ms | 5.180 ms | 5.011 ms | **13.440 ms** |
+| **Mean Decision Latency** | 0.001 ms | 5.193 ms | 4.953 ms | **9.431 ms** |
+| **P95 Decision Latency** | 0.002 ms | 10.154 ms | 9.310 ms | **18.447 ms** |
 
 ---
 
@@ -125,7 +125,7 @@ python -m venv .venv
 # 2. Install dependencies
 pip install -r requirements.txt
 
-# 3. Run all 26 unit, strict MCP contract, 12-vector red-team, and API tests
+# 3. Run all 34 unit, strict MCP contract, 18-vector adversarial/unseen red-team, and API tests
 pytest -v
 
 # 4. Run the deterministic 88-scenario benchmark

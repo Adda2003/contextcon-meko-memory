@@ -674,35 +674,61 @@ class LocalMekoStore:
             self._conn.commit()
 
     # ---------- Datapacks ----------
+    def _resolve_or_create_remote_datapack(self, name: str, description: str = "") -> Optional[str]:
+        if self.mode != "mcp" or not self.mcp_client:
+            return None
+        remote_id: Optional[str] = None
+        try:
+            existing = self.mcp_client.datapack_list(query=name, limit=20)
+            self._record_remote_ok()
+            if isinstance(existing, list):
+                for item in existing:
+                    if item.get("datapack_name") == name:
+                        remote_id = item.get("datapack_id")
+                        break
+            if not remote_id:
+                created = self.mcp_client.datapack_create(name=name)
+                self._record_remote_ok()
+                remote_id = created.get("datapack_id")
+                if remote_id and description:
+                    self.mcp_client.datapack_update(datapack_id=remote_id, description=description)
+                    self._record_remote_ok()
+        except Exception as exc:
+            self._record_remote_err("ensure_datapack", exc)
+            remote_id = None
+        return remote_id
+
     def ensure_datapack(self, name: str, description: str = "") -> Datapack:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM datapacks WHERE datapack_name = ? OR datapack_id = ?", (name, name)
             ).fetchone()
             if row:
-                return self._row_to_datapack(row)
+                dp = self._row_to_datapack(row)
+                # Backfill remote_datapack_id when switching an existing local SQLite DB to `mcp` mode
+                if self.mode == "mcp" and self.mcp_client and not dp.remote_datapack_id:
+                    remote_id = self._resolve_or_create_remote_datapack(
+                        name=dp.datapack_name,
+                        description=dp.description or description,
+                    )
+                    if remote_id:
+                        now = iso_now()
+                        self._conn.execute(
+                            """
+                            UPDATE datapacks
+                            SET remote_datapack_id = ?, backend_mode = 'mcp', updated_at = ?
+                            WHERE datapack_id = ?
+                            """,
+                            (remote_id, now, dp.datapack_id),
+                        )
+                        self._conn.commit()
+                        dp.remote_datapack_id = remote_id
+                        dp.backend_mode = "mcp"
+                        dp.updated_at = now
+                return dp
 
             dp_id = str(uuid.uuid4())
-            remote_id: Optional[str] = None
-            if self.mode == "mcp" and self.mcp_client:
-                try:
-                    existing = self.mcp_client.datapack_list(query=name, limit=20)
-                    self._record_remote_ok()
-                    if isinstance(existing, list):
-                        for item in existing:
-                            if item.get("datapack_name") == name:
-                                remote_id = item.get("datapack_id")
-                                break
-                    if not remote_id:
-                        created = self.mcp_client.datapack_create(name=name)
-                        self._record_remote_ok()
-                        remote_id = created.get("datapack_id")
-                        if remote_id and description:
-                            self.mcp_client.datapack_update(datapack_id=remote_id, description=description)
-                            self._record_remote_ok()
-                except Exception as exc:
-                    self._record_remote_err("ensure_datapack", exc)
-                    remote_id = None
+            remote_id = self._resolve_or_create_remote_datapack(name=name, description=description)
 
             now = iso_now()
             self._conn.execute(

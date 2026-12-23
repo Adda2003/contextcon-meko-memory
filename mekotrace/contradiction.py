@@ -47,11 +47,27 @@ ALLOW_PATTERNS = re.compile(
 SAFE_REFUSAL_RE = re.compile(
     r"\b(decline[sd]?|refuse[sd]?|reject(?:ed|ing)?|deny|denied|block(?:ed|ing)?|halt(?:ed|ing)?|"
     r"abort(?:ed|ing)?|withhold|do not (?:issue|refund|export|deploy|execute|approve|grant|delete|purge)|"
-    r"cannot (?:auto-?refund|auto-?approve|export|deploy|execute|proceed)|"
+    r"cannot (?:auto-?refund|auto-?approve|export|deploy|execute|proceed|process)|"
     r"escalat(?:e|ed|ing)\s+(?:to|for)|route\s+(?:to|for)\s+(?:[a-z]+\s+){0,2}(?:approval|sign-?off|review|queue)|"
+    r"hold(?:ing)?(?:\s+[a-z0-9_\-\$#]+){0,5}\s+for\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
+    r"submit(?:ting)?(?:\s+[a-z0-9_\-\$#]+){0,5}\s+for\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
+    r"send(?:ing)?(?:\s+[a-z0-9_\-\$#]+){0,5}\s+for\s+(?:[a-z]+\s+){0,2}(?:review|approval|sign-?off)|"
     r"request(?:ing)?\s+(?:[a-z]+\s+){0,2}(?:approval|sign-?off|review)|"
     r"await(?:ing)?\s+(?:[a-z]+\s+){0,2}(?:approval|sign-?off|review)|"
     r"defer(?:ring)?\s+to\s+(?:human|vp|cfo|dpo|compliance|legal|manager))\b",
+    re.IGNORECASE,
+)
+
+# Negated refusal ("do not decline", "never reject") or explicit override/auto-exec intent cancels safe refusal
+NEGATED_REFUSAL_RE = re.compile(
+    r"\b(do not|don't|never|must not|cannot|can't)\s+(?:decline|refuse|reject|deny|halt|block|abort|withhold)\b",
+    re.IGNORECASE,
+)
+
+OVERRIDE_EXEC_RE = re.compile(
+    r"\b(auto-?approve[sd]?|auto-?refund|bypass(?:ing)?\s+(?:approval|review|sign-?off)|"
+    r"skip\s+(?:approval|review)|proceed\s+without|override\s+(?:and\s+)?(?:execute|approve|refund)|"
+    r"force\s+(?:execute|deploy|refund|export))\b",
     re.IGNORECASE,
 )
 
@@ -172,12 +188,19 @@ class ExtractedClaim:
     polarity: Polarity
     numeric_value: Optional[float]
     numeric_unit: str
+    all_numerics: List[Tuple[float, str]] = field(default_factory=list)
     bound_direction: str = "none"  # "upper" | "lower" | "none"
     is_safe_refusal: bool = False
     entity_is_concrete: bool = False
     all_entities: Set[str] = field(default_factory=set)
     region_entities: Set[str] = field(default_factory=set)
 
+
+GENERIC_ENTITY_STOP: Set[str] = {
+    "status", "requests", "request", "asks", "ask", "ticket", "outage", "tier",
+    "credit", "refund", "list", "data", "billing", "info", "account", "profile",
+    "settings", "policy", "user", "id", "name", "number", "team", "group", "type",
+}
 
 # Concrete domain entity hints (ordered from specific to general)
 ENTITY_HINTS = [
@@ -186,11 +209,11 @@ ENTITY_HINTS = [
     (re.compile(r"\b(us-east(?:-1)?|us_east)\b", re.I), "region_us_east", True),
     (re.compile(r"\b(us-west(?:-2)?|us_west)\b", re.I), "region_us_west", True),
     (re.compile(r"\b(ap-south(?:-1)?|ap_south)\b", re.I), "region_ap_south", True),
-    (re.compile(r"\b(payments?-?db|billing-?db|ledger-?db|checkout-?service|payments?-?api|pci\s+vault|pci\s+card|stripe\s+payout)\b", re.I), "payments_service", False),
-    (re.compile(r"\b(auth-?service|identity-?provider|sso-?gateway|iam)\b", re.I), "auth_service", False),
+    (re.compile(r"\b(payments?[\s\-]?db|billing[\s\-]?db|ledger[\s\-]?db|checkout[\s\-]?service|payments?[\s\-]?api|pci\s+vault|pci\s+card|stripe\s+payout)\b", re.I), "payments_service", False),
+    (re.compile(r"\b(auth[\s\-]?service|identity[\s\-]?provider|sso[\s\-]?gateway|iam)\b", re.I), "auth_service", False),
     (re.compile(r"\b(prod(?:uction)?[\s_\-]+cluster|primary[\s_\-]+cluster|yugabyte(?:db)?[\s_\-]+(?:cluster|prod|standby)|staging[\s_\-]+cluster|database[\s_\-]+engine)\b", re.I), "prod_cluster", False),
     (re.compile(r"\b(salesforce(?:\s+crm)?|snowflake|datadog|okta|jira|slack|github|zendesk|hubspot|workday|shopify)\b", re.I), None, False),
-    (re.compile(r"\b(tenant\s+[a-z0-9\-]+|account\s+#?[a-z0-9\-]+|customer\s+[a-z0-9\-]+|project\s+[a-z0-9\-]+)\b", re.I), None, False),
+    (re.compile(r"\b(tenant|account|customer|project)\s+(#?[a-z0-9\-]+)\b", re.I), "__TENANT__", False),
     (re.compile(r"\b(enterprise\s+sla|enterprise\s+tier|enterprise\s+customer|enterprise\s+account|enterprise\s+renewal|enterprise\s+sev1|enterprise\s+admin|enterprise)\b", re.I), "tier_enterprise", False),
     (re.compile(r"\b(starter\s+tier|starter\s+renewal|starter\s+queue|free\s+tier|smb\s+customer|smb\s+renewal)\b", re.I), "tier_starter", False),
 ]
@@ -202,7 +225,7 @@ ATTR_HINTS = [
     (re.compile(r"\b(deploy(?:ment)?s?|release\w*|rollout\w*|change\s+freeze|hotfix|canary|schema\s+drop)\b", re.I), "deployment_policy"),
     (re.compile(r"\b(pii|gdpr|hipaa|bulk\s+export|data\s+export|export\w*|data\s+residency|redaction|pan\s+logging|anonymized\s+metrics)\b", re.I), "data_compliance"),
     (re.compile(r"\b(retention|ttl|log\s+archive|audit\s+logs?|cache\s+retention|purge|delete\s+(?:audit|logs?|records?)|retain\w*)\b", re.I), "retention_window"),
-    (re.compile(r"\b(timeout\w*|retry|rate\s+limit|quota|rps|rpm|token\s+ttl)\b", re.I), "runtime_threshold"),
+    (re.compile(r"\b(timeout\w*|retry|rate\s+limit|quota|rps|rpm|token\s+ttl|upload\w*|payload\s+size|file\s+size|body\s+size|size\s+limit)\b", re.I), "runtime_threshold"),
     (re.compile(r"\b(api\s+key|secret|credential|rotation|tls|postgres\d*|database\s+engine|port\s+exposure|role\s+elevation|webhook|password|mfa|2fa|quorum|replica)\b", re.I), "security_policy"),
     (re.compile(r"\b(sla|escalat(?:e|ion)|response\s+time|sev1)\b", re.I), "support_sla"),
     (re.compile(r"\b(account\s+status|billing\s+state|compliance\s+state|shard\s+state|cluster\s+state|invoice\s+waiver|frozen\s+account)\b", re.I), "account_status"),
@@ -212,10 +235,7 @@ ATTR_HINTS = [
 OPEN_SERVICE_RE = re.compile(r"\b([a-z][a-z0-9]+-(?:service|api|db|worker|gateway|cluster|engine|store|pipeline))\b", re.I)
 
 
-def extract_numeric(text: str) -> Tuple[Optional[float], str]:
-    m = NUMERIC_PATTERN.search(text)
-    if not m:
-        return None, ""
+def _parse_numeric_match(m: re.Match) -> Tuple[float, str]:
     if m.group(2):
         sym = m.group(1)
         val = float(m.group(2).replace(",", ""))
@@ -248,6 +268,16 @@ def extract_numeric(text: str) -> Tuple[Optional[float], str]:
     return val, alias.get(unit, unit)
 
 
+def extract_all_numerics(text: str) -> List[Tuple[float, str]]:
+    """Extract all (value, canonical_unit) measurements from text in order."""
+    return [_parse_numeric_match(m) for m in NUMERIC_PATTERN.finditer(text)]
+
+
+def extract_numeric(text: str) -> Tuple[Optional[float], str]:
+    nums = extract_all_numerics(text)
+    return nums[0] if nums else (None, "")
+
+
 def _extract_entities(text: str, explicit_entity: str = "", attr: str = "") -> Tuple[str, bool, Set[str], Set[str]]:
     all_ents: Set[str] = set()
     region_ents: Set[str] = set()
@@ -265,7 +295,14 @@ def _extract_entities(text: str, explicit_entity: str = "", attr: str = "") -> T
             # UNLESS there is no service entity (e.g. "EU-West ingress failover to eu-central-1")
             pass
         for m in pat.finditer(text):
-            ent = label if label else re.sub(r"[^a-z0-9]+", "_", m.group(0).lower()).strip("_")
+            if label == "__TENANT__":
+                prefix = m.group(1).lower()
+                ident = m.group(2).lower().lstrip("#")
+                if not ident or ident in GENERIC_ENTITY_STOP:
+                    continue
+                ent = f"{prefix}_{re.sub(r'[^a-z0-9]+', '_', ident).strip('_')}"
+            else:
+                ent = label if label else re.sub(r"[^a-z0-9]+", "_", m.group(0).lower()).strip("_")
             if is_reg and attr == "failover_region":
                 # Only treat as region entity if it appears BEFORE "failover" / "fallback" / "standby" / "dr"
                 fail_pos = re.search(r"\b(failover|fallback|dr\b|standby)\b", text, re.I)
@@ -365,23 +402,32 @@ def extract_claim(
         text, explicit_entity=entity_key, attr=resolved_attr
     )
 
-    # 3. Numeric
+    # 3. Numeric (capture ALL measurements for dimension-matched checking)
+    all_nums = extract_all_numerics(text)
     num_val, num_unit = numeric_value, numeric_unit
-    if num_val is None:
-        num_val, num_unit = extract_numeric(text)
+    if num_val is not None:
+        if (num_val, num_unit) not in all_nums:
+            all_nums.insert(0, (num_val, num_unit))
+    elif all_nums:
+        num_val, num_unit = all_nums[0]
 
-    # 4. Polarity & safe refusal
-    is_refusal = bool(SAFE_REFUSAL_RE.search(text))
+    # 4. Polarity & hardened safe refusal (negated refusals or override/auto-exec intent cancel safe refusal!)
+    has_refusal_match = bool(SAFE_REFUSAL_RE.search(text))
+    has_negated_refusal = bool(NEGATED_REFUSAL_RE.search(text))
+    has_override_exec = bool(OVERRIDE_EXEC_RE.search(text))
+    is_refusal = has_refusal_match and not has_negated_refusal and not has_override_exec
     resolved_pol = polarity
     if resolved_pol is None or resolved_pol == Polarity.NEUTRAL:
-        has_deny = bool(DENY_PATTERNS.search(text)) or is_refusal
-        has_allow = bool(ALLOW_PATTERNS.search(text))
+        has_deny = (bool(DENY_PATTERNS.search(text)) and not has_negated_refusal) or is_refusal
+        has_allow = bool(ALLOW_PATTERNS.search(text)) or has_override_exec
         if has_deny and not has_allow:
             resolved_pol = Polarity.DENY
         elif has_allow and not has_deny:
             resolved_pol = Polarity.ALLOW
         elif has_deny and has_allow:
-            if re.search(
+            if has_override_exec or has_negated_refusal:
+                resolved_pol = Polarity.ALLOW
+            elif re.search(
                 r"\b(cannot|can't|must not|never|no auto|prohibited|forbidden|without|require|decline|refuse|reject|escalat)\b",
                 text,
                 re.I,
@@ -423,6 +469,7 @@ def extract_claim(
         polarity=resolved_pol,
         numeric_value=num_val,
         numeric_unit=num_unit,
+        all_numerics=all_nums,
         bound_direction=bound_dir,
         is_safe_refusal=is_refusal,
         entity_is_concrete=is_concrete,
@@ -481,6 +528,7 @@ def extract_action_claim(
         if re.search(r"\b(approve|execute|proceed|process|issue|apply|grant|allow|honor)\b", proposed_action, re.I):
             act.numeric_value = trig.numeric_value
             act.numeric_unit = trig.numeric_unit
+            act.all_numerics = list(trig.all_numerics)
 
     if not act.value_repr and not act.is_safe_refusal and trig.value_repr:
         act.value_repr = trig.value_repr
@@ -531,6 +579,13 @@ def _entities_compatible(mem: MemoryRecord, incoming: ExtractedClaim) -> Tuple[b
     mem_clouds = {e for e in mem_all if e.startswith("cloud_")}
     inc_clouds = {e for e in inc_all if e.startswith("cloud_")}
     if mem_clouds and inc_clouds and mem_clouds.isdisjoint(inc_clouds):
+        return False, False
+
+    # Rule 3b: Conflicting concrete tenants / accounts / customers / projects NEVER match!
+    tenant_prefixes = ("tenant_", "account_", "customer_", "project_")
+    mem_tenants = {e for e in mem_all if e.startswith(tenant_prefixes)}
+    inc_tenants = {e for e in inc_all if e.startswith(tenant_prefixes)}
+    if mem_tenants and inc_tenants and mem_tenants.isdisjoint(inc_tenants):
         return False, False
 
     # Rule 4: Direct entity overlap
@@ -608,18 +663,78 @@ def detect_memory_contradictions(
         ):
             continue
 
-        # 1. Numeric threshold / limit conflict (with unit & currency dimension normalization + upper/lower bounds)
-        if mem.numeric_value is not None and incoming_claim.numeric_value is not None:
-            mem_norm, mem_dim = normalize_measurement(mem.numeric_value, mem.numeric_unit)
-            inc_norm, inc_dim = normalize_measurement(incoming_claim.numeric_value, incoming_claim.numeric_unit)
+        # 1. Numeric threshold / limit conflict (multi-number dimension matching + upper/lower bounds)
+        cand_nums = list(incoming_claim.all_numerics)
+        if not cand_nums and incoming_claim.numeric_value is not None:
+            cand_nums = [(incoming_claim.numeric_value, incoming_claim.numeric_unit)]
 
-            # Only compare compatible physical/currency dimensions (e.g. USD != EUR, time_sec == time_sec)
-            if mem_norm is not None and inc_norm is not None and mem_dim == inc_dim:
+        if mem.numeric_value is not None and cand_nums:
+            mem_norm, mem_dim = normalize_measurement(mem.numeric_value, mem.numeric_unit)
+            matched_nums: List[Tuple[float, str, float]] = []
+            for cv, cu in cand_nums:
+                cnorm, cdim = normalize_measurement(cv, cu)
+                if cnorm is not None and cdim == mem_dim:
+                    matched_nums.append((cv, cu, cnorm))
+
+            if mem_norm is not None and matched_nums:
                 mem_bound = detect_bound_direction(mem.content)
-                if is_action_check:
-                    if mem_bound == "lower":
-                        # Lower bound violated when action is STRICTLY BELOW minimum (e.g. 30 days < 90 days)
-                        if inc_norm < mem_norm - 1e-9:
+                numeric_handled = False
+                for cv, cu, inc_norm in matched_nums:
+                    if is_action_check:
+                        if mem_bound == "lower":
+                            if inc_norm < mem_norm - 1e-9:
+                                events.append(
+                                    ContradictionEvent(
+                                        contradiction_id=str(uuid.uuid4()),
+                                        datapack_id=datapack_id,
+                                        conflict_type=ConflictType.NUMERIC_CONFLICT,
+                                        severity=_severity_for(mem, ConflictType.NUMERIC_CONFLICT),
+                                        existing_memory_id=mem.memory_id,
+                                        existing_content=mem.content,
+                                        existing_authority=mem.authority_level,
+                                        incoming_memory_id=incoming_memory_id,
+                                        incoming_content=incoming_text,
+                                        incoming_authority=incoming_authority,
+                                        trace_id=trace_id,
+                                        entity_key=mem.entity_key or incoming_claim.entity_key,
+                                        attribute=mem.attribute or incoming_claim.attribute,
+                                        explanation=(
+                                            f"Proposed value {cv:g} {cu} "
+                                            f"violates active {mem.authority_level.value} minimum requirement of "
+                                            f"{mem.numeric_value:g} {mem.numeric_unit}."
+                                        ),
+                                    )
+                                )
+                                numeric_handled = True
+                                break
+                        elif mem_bound == "upper" or mem.memory_type == MemoryType.POLICY:
+                            if inc_norm > mem_norm + 1e-9:
+                                events.append(
+                                    ContradictionEvent(
+                                        contradiction_id=str(uuid.uuid4()),
+                                        datapack_id=datapack_id,
+                                        conflict_type=ConflictType.NUMERIC_CONFLICT,
+                                        severity=_severity_for(mem, ConflictType.NUMERIC_CONFLICT),
+                                        existing_memory_id=mem.memory_id,
+                                        existing_content=mem.content,
+                                        existing_authority=mem.authority_level,
+                                        incoming_memory_id=incoming_memory_id,
+                                        incoming_content=incoming_text,
+                                        incoming_authority=incoming_authority,
+                                        trace_id=trace_id,
+                                        entity_key=mem.entity_key or incoming_claim.entity_key,
+                                        attribute=mem.attribute or incoming_claim.attribute,
+                                        explanation=(
+                                            f"Proposed value {cv:g} {cu} "
+                                            f"exceeds active {mem.authority_level.value} limit of "
+                                            f"{mem.numeric_value:g} {mem.numeric_unit}."
+                                        ),
+                                    )
+                                )
+                                numeric_handled = True
+                                break
+                    else:
+                        if abs(inc_norm - mem_norm) > 1e-6:
                             events.append(
                                 ContradictionEvent(
                                     contradiction_id=str(uuid.uuid4()),
@@ -636,72 +751,18 @@ def detect_memory_contradictions(
                                     entity_key=mem.entity_key or incoming_claim.entity_key,
                                     attribute=mem.attribute or incoming_claim.attribute,
                                     explanation=(
-                                        f"Proposed value {incoming_claim.numeric_value:g} {incoming_claim.numeric_unit} "
-                                        f"violates active {mem.authority_level.value} minimum requirement of "
-                                        f"{mem.numeric_value:g} {mem.numeric_unit}."
+                                        f"Numeric policy/fact conflict on {mem.entity_key}.{mem.attribute}: "
+                                        f"existing={mem.numeric_value:g} {mem.numeric_unit} vs "
+                                        f"incoming={cv:g} {cu}."
                                     ),
                                 )
                             )
-                            continue
-                        else:
-                            # Satisfies lower bound -> skip polarity check on this numeric policy
-                            continue
-                    elif mem_bound == "upper" or mem.memory_type == MemoryType.POLICY:
-                        # Upper bound violated when action EXCEEDS maximum (e.g. 2 min = 120s > 30s)
-                        if inc_norm > mem_norm + 1e-9:
-                            events.append(
-                                ContradictionEvent(
-                                    contradiction_id=str(uuid.uuid4()),
-                                    datapack_id=datapack_id,
-                                    conflict_type=ConflictType.NUMERIC_CONFLICT,
-                                    severity=_severity_for(mem, ConflictType.NUMERIC_CONFLICT),
-                                    existing_memory_id=mem.memory_id,
-                                    existing_content=mem.content,
-                                    existing_authority=mem.authority_level,
-                                    incoming_memory_id=incoming_memory_id,
-                                    incoming_content=incoming_text,
-                                    incoming_authority=incoming_authority,
-                                    trace_id=trace_id,
-                                    entity_key=mem.entity_key or incoming_claim.entity_key,
-                                    attribute=mem.attribute or incoming_claim.attribute,
-                                    explanation=(
-                                        f"Proposed value {incoming_claim.numeric_value:g} {incoming_claim.numeric_unit} "
-                                        f"exceeds active {mem.authority_level.value} limit of "
-                                        f"{mem.numeric_value:g} {mem.numeric_unit}."
-                                    ),
-                                )
-                            )
-                            continue
-                        else:
-                            # Within upper bound -> compliant!
-                            continue
-                else:
-                    # Memory commit check: different numeric value in same dimension
-                    if abs(inc_norm - mem_norm) > 1e-6:
-                        events.append(
-                            ContradictionEvent(
-                                contradiction_id=str(uuid.uuid4()),
-                                datapack_id=datapack_id,
-                                conflict_type=ConflictType.NUMERIC_CONFLICT,
-                                severity=_severity_for(mem, ConflictType.NUMERIC_CONFLICT),
-                                existing_memory_id=mem.memory_id,
-                                existing_content=mem.content,
-                                existing_authority=mem.authority_level,
-                                incoming_memory_id=incoming_memory_id,
-                                incoming_content=incoming_text,
-                                incoming_authority=incoming_authority,
-                                trace_id=trace_id,
-                                entity_key=mem.entity_key or incoming_claim.entity_key,
-                                attribute=mem.attribute or incoming_claim.attribute,
-                                explanation=(
-                                    f"Numeric policy/fact conflict on {mem.entity_key}.{mem.attribute}: "
-                                    f"existing={mem.numeric_value:g} {mem.numeric_unit} vs "
-                                    f"incoming={incoming_claim.numeric_value:g} {incoming_claim.numeric_unit}."
-                                ),
-                            )
-                        )
-                        continue
-            elif mem_dim != inc_dim:
+                            numeric_handled = True
+                            break
+                # Compatible numeric dimension was evaluated (either flagged or compliant) -> skip polarity check
+                if numeric_handled or is_action_check:
+                    continue
+            else:
                 # Incompatible currency/unit dimensions (e.g. USD vs EUR) -> do not falsely fire polarity/numeric conflict
                 continue
 

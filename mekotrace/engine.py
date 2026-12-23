@@ -165,6 +165,9 @@ class MekoTraceEngine:
 
         if accepted:
             self.store.insert_memory(new_mem)
+            # Propagate auto-promoted memories / compliance policies to remote Meko collective KB
+            if promo_state == PromotionState.PROMOTED and self.store.mode == "mcp" and new_mem.remote_memory_id:
+                self.store.promote_memory(dp_id, new_mem.memory_id)
             for old_id in superseded_ids:
                 self.store.supersede_memory(old_id, new_mem.memory_id, valid_to=ts)
             for ev in resolved_events:

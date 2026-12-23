@@ -254,3 +254,82 @@ def test_store_mcp_sync_forwards_remote_uuids_plan_list_context_merge_and_teleme
     tool_seq = [c[0] for c in calls]
     assert tool_seq.index("conversation_create") < tool_seq.index("conversation_add_message")
     store.close()
+
+
+def test_local_to_mcp_switch_backfills_remote_datapack_id(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    db_file = str(tmp_path / "switch_mode.db")
+
+    # 1. Start in `local` mode -> datapack has remote_datapack_id=None
+    local_store = LocalMekoStore(db_path=db_file, mode="local")
+    dp_local = local_store.ensure_datapack("existing-ops-dp", "ops memory")
+    assert dp_local.remote_datapack_id is None
+    assert dp_local.backend_mode == "local"
+    local_store.close()
+
+    # 2. Re-open SAME SQLite DB in `mcp` mode -> must backfill remote_datapack_id & backend_mode='mcp'
+    calls = []
+
+    def mock_call_tool(self, name, arguments):
+        calls.append((name, arguments))
+        if name == "datapack_list":
+            return []
+        if name == "datapack_create":
+            return {"datapack_id": "backfilled-cloud-dp-888", "name": arguments["name"]}
+        if name == "datapack_update":
+            return {"message": "updated"}
+        if name == "memory_add":
+            return {"results": [{"id": "remote-mem-uuid-123", "event": "ADD"}]}
+        return {}
+
+    monkeypatch.setattr(MekoMCPProtocolClient, "call_tool", mock_call_tool)
+    mcp_client = MekoMCPProtocolClient(mcp_url="https://mcp.mekodata.ai/mcp", api_key="live-token")
+    mcp_store = LocalMekoStore(db_path=db_file, mode="mcp", mcp_client=mcp_client)
+
+    dp_upgraded = mcp_store.ensure_datapack("existing-ops-dp", "ops memory")
+    assert dp_upgraded.datapack_id == dp_local.datapack_id
+    assert dp_upgraded.remote_datapack_id == "backfilled-cloud-dp-888"
+    assert dp_upgraded.backend_mode == "mcp"
+
+    # Subsequent memory insert MUST now sync to the backfilled remote datapack!
+    mem = MemoryRecord(memory_id="m-after-switch", datapack_id=dp_upgraded.datapack_id, content="Cap refunds at $500.")
+    inserted = mcp_store.insert_memory(mem)
+    assert inserted.remote_memory_id == "remote-mem-uuid-123"
+    assert any(c[0] == "memory_add" and c[1]["datapack_id"] == "backfilled-cloud-dp-888" for c in calls)
+    mcp_store.close()
+
+
+def test_commit_memory_auto_promote_triggers_remote_memory_promote(monkeypatch: pytest.MonkeyPatch):
+    from mekotrace.engine import MekoTraceEngine
+    from mekotrace.models import AuthorityLevel, MemoryType
+
+    calls = []
+
+    def mock_call_tool(self, name, arguments):
+        calls.append((name, arguments))
+        if name == "datapack_list":
+            return [{"datapack_id": "remote-dp-promo", "datapack_name": "promo-pack"}]
+        if name == "memory_add":
+            return {"results": [{"id": "rem-policy-uuid-0001", "event": "ADD"}]}
+        if name == "memory_promote":
+            return {"inserted_ids": arguments["memory_ids"], "updated_ids": [], "not_found_ids": []}
+        return {}
+
+    monkeypatch.setattr(MekoMCPProtocolClient, "call_tool", mock_call_tool)
+    mcp_client = MekoMCPProtocolClient(mcp_url="https://mcp.mekodata.ai/mcp", api_key="live-token")
+    store = LocalMekoStore(db_path=":memory:", mode="mcp", mcp_client=mcp_client)
+    eng = MekoTraceEngine(store=store, default_datapack_name="promo-pack")
+
+    res = eng.commit_memory(
+        content="EU-West Enterprise SLA auto-refunds are strictly capped at $500.",
+        memory_type=MemoryType.POLICY,
+        authority_level=AuthorityLevel.COMPLIANCE_POLICY,
+        agent_id="compliance-agent",
+        auto_promote=True,
+    )
+    assert res.accepted is True
+    assert res.memory.remote_memory_id == "rem-policy-uuid-0001"
+    promo_calls = [c for c in calls if c[0] == "memory_promote"]
+    assert len(promo_calls) == 1
+    assert promo_calls[0][1]["datapack_id"] == "remote-dp-promo"
+    assert promo_calls[0][1]["memory_ids"] == ["rem-policy-uuid-0001"]
+    store.close()

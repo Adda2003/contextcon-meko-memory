@@ -21,6 +21,6 @@ export MEKO_API_KEY=<your-meko-token>
 ```
 
 MekoTrace speaks Meko's native Streamable HTTP MCP protocol (`/mcp`) using the official tool surface:
-`datapack_create`, `datapack_list`, `memory_add`, `memory_search`, `memory_get_all`, `memory_update`,
+`datapack_create`, `datapack_list`, `datapack_update`, `memory_add`, `memory_search`,
 `memory_promote`, `context_search`, `conversation_create`, `conversation_add_message`, `artifact_put`,
 and `artifact_get`.
